@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from reviewer.entrypoints.cli import cli
+from reviewer.services.brief_provenance import GitCheckout
 
 
 def git(root, *args):
@@ -106,6 +107,53 @@ def test_capture_and_revalidate_refs(repository, tmp_path):
     assert rows["code", "dirty.py"]["status"] == "working_tree_changed"
     assert all("suggested_line" not in row for row in rows.values() if row["status"] != "moved")
     assert brief.read_bytes() == stamped
+
+
+def test_capture_warns_only_for_dirty_code_and_preserves_citations(repository, tmp_path):
+    root, _ = repository
+    names = ("dirty.py", "with [brackets].py")
+    for path in (*names, "test_only.py", "uncited.py"):
+        (root / path).write_text("committed\n", encoding="utf-8")
+    source = commit(root, "dirty paths fixture")
+    for path in (*names, "test_only.py", "uncited.py"):
+        (root / path).write_text("working copy\n", encoding="utf-8")
+    git(root, "add", "--", names[0])
+
+    brief = tmp_path / "dirty.md"
+    citations = (
+        "## Relevant code\n<!-- reviewer:verified-citations -->\n"
+        "- `dirty.py:1` — staged\n- `with [brackets].py:1` — unstaged\n"
+        "## Test exemplars\n<!-- reviewer:verified-citations -->\n- `test_only.py:1` — example\n"
+    ).replace("\n", "\r\n").encode()
+    heading = b"## Constraints / open questions\r\n\r\n"
+    prefix = b"# Brief\r\n\r\n```md\r\n" + heading + b"```\r\n\r\n"
+    brief.write_bytes(prefix + citations + heading + b"Existing note.\r\n")
+    args = ("--indexed-sha", source, "--repo", "owner/repo", "--branch", "dev")
+    assert invoke(root, brief, *args)["status"] == "captured"
+    updated = brief.read_bytes()
+    assert prefix + citations + heading in updated
+    warning = updated.split(heading)[-1].decode().splitlines()[0]
+    assert warning.startswith("- [working_tree] Рабочая копия содержит незакоммиченные изменения")
+    assert all(f"`{path}`" in warning for path in names)
+    assert "test_only.py" not in warning and "uncited.py" not in warning
+    assert invoke(root, brief, *args)["status"] == "captured"
+    assert brief.read_bytes() == updated
+    assert invoke(root, brief)["status"] == "checked"
+
+    git(root, "restore", "--source=HEAD", "--staged", "--worktree", "--", *names)
+    assert invoke(root, brief, *args)["status"] == "captured"
+    assert brief.read_bytes().split(b"\n", 1)[1] == prefix + citations + heading + b"Existing note.\r\n"
+
+
+def test_capture_keeps_provenance_when_status_fails(repository, tmp_path, monkeypatch):
+    root, source = repository
+    brief = tmp_path / "brief.md"
+    write_brief(brief)
+    original = brief.read_bytes()
+    monkeypatch.setattr(GitCheckout, "dirty_paths", lambda self, paths: None)
+    result = invoke(root, brief, "--indexed-sha", source, "--repo", "owner/repo", "--branch", "dev")
+    assert result["status"] == "captured"
+    assert brief.read_bytes().split(b"\n", 1)[1] == original
 
 
 @pytest.mark.parametrize("edit,expected", [

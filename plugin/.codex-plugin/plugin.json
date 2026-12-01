@@ -1,6 +1,6 @@
 {
   "name": "rag-reviewer",
-  "version": "0.8.0+codex.e084ae04cc9b",
+  "version": "0.8.0+codex.b61ae353b3a9",
   "description": "Agentic PR review: hybrid RAG + code graph via MCP, review skills for Codex",
   "repository": "https://github.com/mimfort/rag_for_git",
   "license": "MIT",

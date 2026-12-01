@@ -15,6 +15,7 @@ from tempfile import NamedTemporaryFile
 from reviewer.metrics.brief_quality.briefs import (
     RELEVANT_HEADER,
     TEST_HEADER,
+    _fenced_lines,
     parse_rendered_citations,
 )
 from reviewer.services.repo_id import derive_repo_from_remote, normalize_repo
@@ -22,6 +23,8 @@ from reviewer.services.repo_id import derive_repo_from_remote, normalize_repo
 _MARKER = "<!-- reviewer:brief-provenance "
 _END = " -->"
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+_CONSTRAINTS = "## Constraints / open questions"
+_DIRTY_LABEL = "- [working_tree] Рабочая копия содержит незакоммиченные изменения в "
 Anchor = tuple[str, str, int]
 
 
@@ -96,6 +99,51 @@ def _markers(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith(_MARKER)]
 
 
+def _code_span(path: str) -> str:
+    fence = "`" * (1 + max(map(len, re.findall(r"`+", path)), default=0))
+    if path != path.strip(" `"):
+        path = f" {path} "
+    return f"{fence}{path}{fence}"
+
+
+def _with_dirty_notice(text: str, paths: set[str]) -> str:
+    if not paths and _DIRTY_LABEL not in text:
+        return text
+    header = previous = None
+    for index, (line, fenced) in enumerate(_fenced_lines(text)):
+        if fenced:
+            continue
+        if line.startswith("## "):
+            if header is not None:
+                break
+            if line.rstrip() == _CONSTRAINTS:
+                header = index
+        elif header is not None and line.startswith(_DIRTY_LABEL):
+            previous = index
+            break
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    notice = []
+    if paths:
+        names = ", ".join(_code_span(path) for path in sorted(paths))
+        notice = [f"{_DIRTY_LABEL}{names}. Перед правкой сверьте указанные строки с локальным кодом.{newline}"]
+    if header is None:
+        separator = newline if text.endswith("\n") else newline * 2
+        return f"{text}{separator}{_CONSTRAINTS}{newline * 2}{notice[0]}" if notice else text
+
+    lines = text.splitlines(keepends=True)
+    if previous is not None:
+        lines[previous:previous + 1] = notice
+    elif notice:
+        after = header + 1
+        while after < len(lines) and not lines[after].strip():
+            after += 1
+        if not lines[after - 1].endswith("\n"):
+            lines[after - 1] += newline
+        lines[after:after] = notice
+    return "".join(lines)
+
+
 def capture(
     git: GitCheckout, text: str, *, repo: str, branch: str, indexed_sha: str,
 ) -> tuple[dict, str]:
@@ -130,6 +178,11 @@ def capture(
     encoded = json.dumps(metadata, sort_keys=True, ensure_ascii=True).replace("--", "\\u002d\\u002d")
     marker = f"{_MARKER}{encoded}{_END}"
     updated = text.replace(prior[0], marker, 1) if prior else f"{marker}\n{text}"
+    if blobs:
+        code_paths = list(dict.fromkeys(path for section, path, _ in anchors
+                                        if section == "code" and path in blobs))
+        if (dirty := git.dirty_paths(code_paths)) is not None:
+            updated = _with_dirty_notice(updated, dirty.intersection(code_paths))
     return {
         "status": "captured" if blobs else "unavailable",
         "blobs": len(blobs),
