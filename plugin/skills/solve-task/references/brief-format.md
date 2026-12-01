@@ -126,10 +126,11 @@
 
    **Check local changes in the final Relevant code paths.** After citation verification or the
    legacy fallback, deduplicate only the file paths of the final `## Relevant code` entries.
-   If the list is non-empty, run one read-only command using the resolved local clone:
+   For a non-empty list, run this required read-only check once using the resolved local clone:
    `git --no-optional-locks --literal-pathspecs -C <local-clone> status --porcelain=v1 -z --untracked-files=all --no-renames -- <paths>`.
    Pass each relative path as a separate quoted argument. Read the path after the three status
-   bytes in each NUL-delimited record and take the exact intersection with the selected paths.
+   bytes in each NUL-delimited record and take the exact intersection with the selected paths
+   using the actual command output.
    When the intersection is non-empty, add one bullet to `## Constraints / open questions`:
    `- Рабочая копия содержит незакоммиченные изменения в <пути>. Перед правкой сверьте указанные строки с локальным кодом.`
    List the intersecting paths in backticks. If Git fails, continue normally. Preserve the
