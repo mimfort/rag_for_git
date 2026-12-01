@@ -198,6 +198,53 @@ def test_saving_purges_expired_evidence_without_refreshing_ttl(tmp_path):
         assert db.execute("SELECT expires_at FROM brief_evidence").fetchall() == [(21,)]
 
 
+def test_alias_writes_keep_canonical_coordinates_readable_by_a_previous_server(tmp_path):
+    db_path = tmp_path / "xdg-state/rag-reviewer/brief-evidence/entries.sqlite3"
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("""CREATE TABLE brief_evidence (
+            id_hash BLOB NOT NULL UNIQUE, expires_at REAL NOT NULL, sections BLOB NOT NULL
+        )""")
+        db.execute(
+            "INSERT INTO brief_evidence VALUES (?, ?, ?)",
+            (sha256(b"git1.old").digest(), 100, b'{"code":{"example.py":[1]}}'),
+        )
+
+    evidence = BriefEvidence(clock=lambda: 10.0)
+    canonical = {"code": {"example.py": {2}}}
+    aliases = {"code": {"example.py#name": ("example.py", {2})}}
+    key = evidence.save_sections(canonical, aliases=aliases)
+    with closing(sqlite3.connect(db_path)) as db:
+        stored, = db.execute(
+            "SELECT sections FROM brief_evidence WHERE id_hash = ?", (sha256(key.encode()).digest(),),
+        ).fetchone()
+    assert json.loads(stored) == {"code": {"example.py": [2]}}
+
+    restarted = BriefEvidence(clock=lambda: 11.0)
+    assert restarted.verify("git1.old", [_citation("example.py", 1)])["citations"][0][
+        "status"
+    ] == "verified"
+    verdict, = restarted.verify_references(key, [_reference("example.py#name", 2)])["citations"]
+    assert (verdict["path"], verdict["status"]) == ("example.py", "verified")
+
+
+def test_reads_alias_envelopes_written_before_schema_migration(tmp_path):
+    evidence = BriefEvidence(clock=lambda: 10.0)
+    evidence.save({"code": CODE})
+    [db_path] = (tmp_path / "xdg-state").rglob("*.sqlite3")
+    key = "git1.existing-alias-envelope"
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute(
+            "INSERT INTO brief_evidence (id_hash, expires_at, sections) VALUES (?, ?, ?)",
+            (sha256(key.encode()).digest(), 100, json.dumps({
+                "sections": {"code": {"example.py": [2]}},
+                "aliases": {"code": {"example.py#name": ["example.py", [2]]}},
+            })),
+        )
+    verdict, = evidence.verify_references(key, [_reference("example.py#name", 2)])["citations"]
+    assert (verdict["path"], verdict["status"]) == ("example.py", "verified")
+
+
 def test_disk_cap_keeps_previous_evidence_on_oversized_write(monkeypatch, tmp_path):
     cap = 128 * 1024
     monkeypatch.setattr(brief_evidence, "_MAX_DB_BYTES", cap)
