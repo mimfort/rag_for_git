@@ -125,10 +125,10 @@
    `path:line — reason` form. Do not add `<!-- reviewer:verified-citations -->`.
 
    **Local fallback citations.** Keep working-tree references outside the verifier input.
-   When a server-rendered block needs to be preserved, place the local citations in
-   `## Local code` after that block. Otherwise use `## Relevant code` and the usual
-   `path:line — reason` format for the locally confirmed code. Leave the verification
-   marker to the server.
+   When preserving any reviewer citations, including legacy test citations, place the local
+   citations in `## Local code` after the retrieved sections. For a fully local brief, use
+   `## Relevant code` and the usual `path:line — reason` format. Leave the verification marker
+   to the server.
 
    **Check local changes in the final Relevant code paths.** The provenance capture below
    handles this check for verified code citations. If that path is unavailable, including for a
