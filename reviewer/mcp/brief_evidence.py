@@ -41,9 +41,12 @@ class _StoredEvidence:
     aliases: BriefAliases = field(default_factory=dict)
 
 
+_SECTIONS = TypeAdapter(BriefSections)
+_ALIASES = TypeAdapter(BriefAliases)
 _STORED_EVIDENCE = TypeAdapter(_StoredEvidence | BriefSections)
 _SCHEMA = """CREATE TABLE IF NOT EXISTS brief_evidence (
-    id_hash BLOB NOT NULL UNIQUE, expires_at REAL NOT NULL, sections BLOB NOT NULL
+    id_hash BLOB NOT NULL UNIQUE, expires_at REAL NOT NULL, sections BLOB NOT NULL,
+    aliases BLOB
 )"""
 
 
@@ -176,10 +179,14 @@ class BriefEvidence:
                 db.execute(f"PRAGMA max_page_count = {_MAX_DB_BYTES // page_size}")
                 db.execute("PRAGMA secure_delete = ON")
                 db.execute("DELETE FROM brief_evidence WHERE expires_at <= ?", (now,))
-                stored = _StoredEvidence(sections, aliases) if aliases else sections
+                # The DELETE has already acquired the SQLite writer lock. Older servers
+                # still read and write the canonical sections column unchanged.
+                if not any(row[1] == "aliases" for row in db.execute("PRAGMA table_info(brief_evidence)")):
+                    db.execute("ALTER TABLE brief_evidence ADD COLUMN aliases BLOB")
                 db.execute(
-                    "INSERT INTO brief_evidence (id_hash, expires_at, sections) VALUES (?, ?, ?)",
-                    (sha256(key.encode()).digest(), now + self._ttl, _STORED_EVIDENCE.dump_json(stored)),
+                    "INSERT INTO brief_evidence (id_hash, expires_at, sections, aliases) VALUES (?, ?, ?, ?)",
+                    (sha256(key.encode()).digest(), now + self._ttl, _SECTIONS.dump_json(sections),
+                     _ALIASES.dump_json(aliases) if aliases else None),
                 )
                 db.execute("""
                     DELETE FROM brief_evidence WHERE rowid IN (
@@ -221,14 +228,24 @@ class BriefEvidence:
     def _load(self, key: str) -> _StoredEvidence | None:
         try:
             with self._connect() as db:
+                db.row_factory = sqlite3.Row
                 entry = db.execute(
-                    "SELECT sections FROM brief_evidence WHERE id_hash = ? AND expires_at > ?",
+                    "SELECT * FROM brief_evidence WHERE id_hash = ? AND expires_at > ?",
                     (sha256(key.encode()).digest(), self._clock()),
                 ).fetchone()
             if not entry:
                 return None
-            stored = _STORED_EVIDENCE.validate_json(entry[0])
-            return _StoredEvidence(stored) if isinstance(stored, dict) else stored
+            values = dict(entry)
+            stored = _STORED_EVIDENCE.validate_json(values["sections"])
+            if isinstance(stored, _StoredEvidence):
+                return stored
+            aliases = {}
+            if (saved_aliases := values.get("aliases")) is not None:
+                try:
+                    aliases = _ALIASES.validate_json(saved_aliases)
+                except ValidationError:
+                    log.warning("Не удалось загрузить идентификаторы фрагментов брифа")
+            return _StoredEvidence(stored, aliases)
         except (OSError, RuntimeError, sqlite3.Error, UnicodeEncodeError, ValidationError) as error:
             log.warning("Не удалось загрузить данные проверки брифа (%s)", type(error).__name__)
             return None
