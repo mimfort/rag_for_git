@@ -32,12 +32,13 @@
      Step 0. Keep usable BM25 excerpts even when semantic search failed. Switch to local
      tools after an unavailable response without repeating the failed search.
      Choose up to three literal terms from the task (an exact path or symbol when supplied,
-     then concrete feature terms). Make `reviewer local-context --path <repo-root> -- <term> ...`
-     the first local content search when that CLI command is available. It applies
+     then concrete feature terms). Run `reviewer local-context --path <repo-root> -- <term> ...`
+     before any other local content search, even if the reviewer MCP server is unavailable. This
+     CLI command runs independently of the server. It applies
      `paths.ignore` before opening candidate files and returns numbered working-tree snippets
      in JSON. Use those anchors and record the coverage limit when `truncated` is true.
      If the command reports a policy error, record the gap and stop local content search.
-     If the command is unavailable, use these manual steps:
+     If the executable or subcommand is missing, use these manual steps:
      1. Read the repo's `.review.yml` in a separate call before searching file contents.
         Set exclusions from `paths.ignore` on repo-relative paths. A plain path excludes
         itself and its subtree. Glob patterns match the relative path. Restrict each
