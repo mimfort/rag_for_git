@@ -1198,6 +1198,28 @@ def search(query: str, repo_tag: str | None, branch_opt: str | None) -> None:
             c.graph.close()
 
 
+@cli.command("local-context")
+@click.option("--path", default=".", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="путь к локальной рабочей копии")
+@click.argument("terms", nargs=-1, required=True)
+def local_context(path: Path, terms: tuple[str, ...]) -> None:
+    """Поиск по рабочей копии с учётом .review.yml без обращения к индексам."""
+    import subprocess
+
+    from reviewer.retrieval.local_lexical import search_local_context
+
+    root = repo_root(str(path))
+    if not root:
+        raise click.ClickException("нужна рабочая копия Git")
+    try:
+        result = search_local_context(Path(root), terms)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise click.ClickException("локальный контекст недоступен") from exc
+    click.echo(json.dumps(result, ensure_ascii=False))
+
+
 @cli.command()
 @click.argument("path", default=".")
 @click.option("--repo", "repo_tag", default=None,

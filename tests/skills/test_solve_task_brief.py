@@ -124,6 +124,8 @@ def test_solve_task_uses_bounded_local_search_after_code_retrieval_fails():
     for instruction in (
         "no usable numbered code",
         "Keep usable BM25 excerpts",
+        "reviewer local-context --path",
+        "Enumerate allowed paths before reading content",
         "in a separate call before searching file contents",
         "paths.ignore",
         "up to three",
