@@ -117,8 +117,8 @@ Use the session-less tools above.
   brief from `search_tasks` + `search_codebase`.
 - Empty task corpus (no prior `rag-reviewer:sync-tasks` or reviews) → `search_tasks` is empty; use
   `search_codebase` + the user's formulation and note the missing task context.
-- Postgres down → `search_codebase` / `search_tasks` return empty; build the brief from the user's
-  formulation alone and note the missing task context; still hand off to brainstorming.
+- Postgres down → reuse usable retrieval sections and follow the Step 3 local lexical
+  fallback for missing code. Record the source gap and hand off to brainstorming.
 - Never abort: with any gap, distill what you have, note the deficit in the brief, and still hand off
   to brainstorming.
 - This skill reads task data only through the reviewer store and generic `sync_board`/retry. It

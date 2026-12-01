@@ -110,6 +110,13 @@ COMMAND_PRESENTATION = {
         scenarios=("Однократная миграция multi-branch",),
         keywords=("migration", "base", "branch"),
     ),
+    ("local-context",): CommandPresentation(
+        summary="Найти код в рабочей копии",
+        details="Возвращает нумерованные строки из файлов, разрешённых .review.yml, в JSON.",
+        effects=(Effect.READ,),
+        scenarios=("Поиск при недоступном индексе",),
+        keywords=("offline", "lexical", "fallback"),
+    ),
     ("search",): CommandPresentation(
         summary="Найти код в base-индексе",
         details="Выполняет гибридный semantic/lexical поиск по выбранной ветке.",

@@ -19,7 +19,7 @@ def _solve() -> str:
 
 
 STEP5_RE = re.compile(
-    r"^5\. \*\*Hand off to development\.\*\*(.*?)^## Failure handling", re.S | re.M
+    r"^5\. \*\*Hand off to development\.\*\*(.*?)^## Failure handling", re.DOTALL | re.MULTILINE
 )
 
 
@@ -84,7 +84,7 @@ def test_solve_task_uses_structured_reference_workflow():
     ):
         assert token in verification
     assert re.search(r"`verify_task_brief\(evidence_id=.*?, references=", verification)
-    assert re.search(r"copy (?:the )?`markdown`.*?without changes", verification, re.I)
+    assert re.search(r"copy (?:the )?`markdown`.*?without changes", verification, re.IGNORECASE)
     assert "same reviewer MCP connection" in verification
     persistence = " ".join(step4.split("**Persist the brief", 1)[1].split())
     assert "read the saved file back" in persistence
@@ -100,7 +100,7 @@ def test_solve_task_legacy_verifier_checks_citations_when_available():
 
 def test_solve_task_legacy_fallback_checks_visible_rows():
     text = _solve()
-    fallback = re.search(r"\*\*Legacy fallback\.\*\*(.*?)\*\*Persist the brief", text, re.S)
+    fallback = re.search(r"\*\*Legacy fallback\.\*\*(.*?)\*\*Persist the brief", text, re.DOTALL)
     assert fallback
     guidance = " ".join(fallback[1].split())
     assert "fully visible numbered rows" in guidance
@@ -133,6 +133,35 @@ def test_solve_task_lazy_expansion_present():
     text = _solve()
     assert "Lazy expansion (no user prompt)" in text  # шаг присутствует, без интеррапта
     assert "top_k=" in text                           # перевызов с большим потолком
+
+
+def test_solve_task_uses_bounded_local_search_after_code_retrieval_fails():
+    text = _solve()
+    start = text.index("**Local lexical fallback.**")
+    stop = text.index("**Stale summary handling.**", start)
+    fallback = " ".join(text[start:stop].split())
+    for instruction in (
+        "no usable numbered code",
+        "Keep usable BM25 excerpts",
+        "reviewer local-context --path",
+        "Enumerate allowed paths before reading content",
+        "in a separate call before searching file contents",
+        "paths.ignore",
+        "up to three",
+        "at most 20",
+        "five",
+        "fully visible",
+        "лексический fallback — без семантики",
+        "verbatim",
+    ):
+        assert instruction in fallback
+    verify = text.split("**Verify references before saving.**", 1)[1]
+    assert "## Local code" in verify
+    assert "outside the verifier" in verify
+    assert "skip provenance capture" in text
+    step5 = STEP5_RE.search(text)
+    assert step5 and "saved local fallback" in step5[1]
+    assert "formulation alone" not in text.split("## Failure handling")[-1]
 
 
 def test_solve_task_warns_on_existing_artifacts():
