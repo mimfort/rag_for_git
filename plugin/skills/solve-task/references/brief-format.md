@@ -4,7 +4,7 @@
    - **Path A — per-subagent model override available:** **dispatch a subagent on the chosen model** to
      execute Steps 2–4, giving it the reviewer session-less tools (`get_task`, `search_codebase`,
      `get_subsystem_summaries`, `get_task_context`, `search_tasks`, the graph tools, `get_pr_diff`) plus
-     the harness `Read`/`Bash`/`Glob`/`Write`. When Step 0 supplies a `brief_evidence_id` and the
+     the harness `Read`/`Bash`/`Glob`/`Grep`/`Write`. When Step 0 supplies a `brief_evidence_id` and the
      verifier is available, return the other brief sections and one ordered list of `references`
      for both citation sections. The orchestrator verifies the list and saves the brief.
      Without a verifier or an evidence ID, the subagent can save the legacy brief and return
@@ -124,6 +124,12 @@
    In both cases, use the usual Relevant code and Test exemplars headings and the one-line
    `path:line — reason` form. Do not add `<!-- reviewer:verified-citations -->`.
 
+   **Local fallback citations.** Keep working-tree references outside the verifier input.
+   When a server-rendered block needs to be preserved, place the local citations in
+   `## Local code` after that block. Otherwise use `## Relevant code` and the usual
+   `path:line — reason` format for the locally confirmed code. Leave the verification
+   marker to the server.
+
    **Persist the brief (survivability).** After distilling, save the brief to a file so it
    survives context compaction / a new session and seeds the trace задача→бриф→спека→план→PR.
    - **Directory:** `docs/superpowers/briefs/` — create it if missing (`mkdir -p`). Committed like
@@ -156,6 +162,8 @@
      again before handing off. Treat a remaining mismatch as a failed write.
    - **Capture Git provenance.** When readback succeeds and Step 0 has an `indexed_sha`, run
      `reviewer brief-provenance <brief> --path <local-clone> --repo <repo> --branch <branch> --indexed-sha <sha>`.
+     If local fallback filled `## Relevant code`, skip provenance capture and report the
+     working-tree source. A separate `## Local code` section leaves the server block intact.
      Read `--indexed-sha` from `payload.preflight.indexed_sha` and use the same resolved repo and
      branch as in Step 0. Prefer the installed reviewer CLI. Use
      `uvx --from rag-reviewer reviewer brief-provenance ...` when reviewer runs through uvx.
