@@ -109,6 +109,25 @@ def test_solve_task_legacy_fallback_checks_visible_rows():
     assert "Do not add `<!-- reviewer:verified-citations -->`" in fallback[1]
 
 
+def test_solve_task_warns_only_for_dirty_paths_in_final_relevant_code():
+    step4 = _solve().split("4. **Distill the solution brief.**", 1)[1]
+    before_persistence = step4.split("**Persist the brief (survivability).**", 1)[0]
+    _, heading, instructions = before_persistence.partition(
+        "**Check local changes in the final Relevant code paths.**"
+    )
+    assert heading
+    step = " ".join(instructions.split())
+    assert "only the file paths of the final `## Relevant code` entries" in step
+    assert "git --no-optional-locks --literal-pathspecs" in step
+    assert "status --porcelain=v1 -z --untracked-files=all --no-renames --" in step
+    assert "exact intersection" in step
+    assert "When the intersection is non-empty" in step
+    assert "`## Constraints / open questions`" in step
+    assert "Рабочая копия содержит незакоммиченные изменения" in step
+    assert "If Git fails, continue normally" in step
+    assert "Preserve the verified citation blocks verbatim" in step
+
+
 def test_solve_task_lazy_expansion_present():
     """PRI-202: ленивый перевызов search_codebase с большим top_k под cliff/rails-хвост."""
     text = _solve()

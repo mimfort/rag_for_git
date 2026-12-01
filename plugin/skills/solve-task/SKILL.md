@@ -101,8 +101,8 @@ Use the session-less tools above.
 
 <!-- include: _common/branch-selection.md -->
 
-4. **Distill the solution brief.** Write a structured markdown brief whose only job is to seed
-   `brainstorming` — compact, scannable, nothing the implementer won't act on.
+4. **Distill the solution brief.** Seed `brainstorming` with a compact, actionable Markdown brief.
+   Check the working tree for the final Relevant code paths before saving.
 
 <!-- include: solve-task/references/brief-format.md -->
 
