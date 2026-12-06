@@ -1,0 +1,25 @@
+.task-reviews { color: #242a43; }
+.task-reviews h3, .task-reviews h4, .task-reviews p { margin: 0; }
+.task-reviews h3 { font-size: 1.05rem; }
+.task-reviews h4 { margin: .85rem 0 .45rem; font-size: .99rem; }
+.task-reviews a, .task-reviews button { color: #146e66; }
+.tr-header, .tr-subhead, .tr-row, .tr-crumbs { display: flex; align-items: center; gap: .55rem; }
+.tr-header { margin-bottom: .65rem; }
+.tr-count { color: #476d68; background: #e8f1ed; border-radius: .35rem; padding: .08rem .4rem; font: 600 .77rem/1.5 monospace; }
+.tr-row { justify-content: space-between; gap: 1rem; text-decoration: none; padding: .7rem .3rem; border-bottom: 1px solid #dce1df; }
+.tr-row:hover, .tr-row:focus-visible { background: #eff5f2; }
+.tr-row strong { display: block; color: #242a43; font-size: .89rem; overflow-wrap: anywhere; }
+.tr-row small, .task-reviews .tr-sources { display: block; font-size: .77rem; color: #586370; margin-top: .13rem; overflow-wrap: anywhere; }
+.tr-row-meta { font-size: .79rem; white-space: nowrap; }
+.tr-row-meta span, .tr-arrow { margin-left: .3rem; font-size: 1.1rem; }
+.tr-crumbs { font-size: .8rem; flex-wrap: wrap; margin: .7rem 0; overflow-wrap: anywhere; }
+.tr-crumbs [aria-current=page] { color: #3a4055; text-decoration: none; }
+.tr-subhead { justify-content: space-between; flex-wrap: wrap; }
+.tr-subhead a { font-size: .84rem; }
+.task-reviews .tr-empty, .task-reviews .tr-notice { padding: .7rem .3rem; color: #53606a; font-size: .88rem; }
+.tr-notice button { border: 0; background: transparent; text-decoration: underline; font: inherit; cursor: pointer; }
+.tr-finding { overflow-wrap: anywhere; }
+.tr-finding p, .tr-finding dd { white-space: pre-wrap; }
+.tr-finding dl { display: grid; grid-template-columns: minmax(7rem, 28%) 1fr; gap: .45rem .8rem; font-size: .86rem; }
+.tr-finding dt { color: #5a646e; }
+.tr-finding dd { margin: 0; min-width: 0; }

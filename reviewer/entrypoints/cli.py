@@ -1448,11 +1448,53 @@ def gc() -> None:
     )
 
 
+@cli.group("web")
+def web_group() -> None:
+    """Управлять отдельным Docker-контейнером веб-панели."""
+
+
+@web_group.command("install")
+@click.option("--port", type=click.IntRange(1, 65535), help="Порт на 127.0.0.1. По умолчанию Docker выбирает свободный.")
+@click.option("--repo", "repo_paths", multiple=True, type=click.Path(path_type=Path, exists=True, file_okay=False),
+              help="Подключить индексированный локальный клон. Можно повторять.")
+def web_install(port: int | None, repo_paths: tuple[Path, ...]) -> None:
+    """Скачать версионный образ и запустить панель. Для смены порта: web stop --remove, затем web install."""
+    from reviewer import web_container
+
+    try:
+        click.echo(web_container.install(port, repo_paths))
+    except (web_container.WebContainerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@web_group.command("status")
+def web_status() -> None:
+    """Показать состояние контейнера панели и адрес запущенной панели."""
+    from reviewer import web_container
+
+    try:
+        click.echo(web_container.status())
+    except web_container.WebContainerError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@web_group.command("stop")
+@click.option("--remove", is_flag=True, help="Удалить контейнер панели для смены порта, версии или клонов.")
+def web_stop(remove: bool) -> None:
+    """Остановить контейнер панели."""
+    from reviewer import web_container
+
+    try:
+        click.echo(web_container.stop(remove))
+    except web_container.WebContainerError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @cli.command()
 @click.option("--host", default=DEFAULT_HOST, show_default=True, help="Хост для uvicorn")
 @click.option("--port", default=DEFAULT_PORT, show_default=True, type=int, help="Порт для uvicorn")
 def serve(host: str, port: int) -> None:
-    """Запустить веб-админку наблюдаемости (FastAPI + uvicorn)."""
+    """Запустить веб-панель задач и истории ревью."""
     from reviewer.web.serve import run_server
 
     run_server(host, port)

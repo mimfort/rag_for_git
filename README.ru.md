@@ -668,7 +668,7 @@ provider credentials. Актуальные matrix, target discovery, options, se
 
 ### Наблюдаемость и tuning
 
-`reviewer serve` открывает историю ревью и traces через optional web extra. Summary depth, top-k
+`reviewer web install` запускает отдельную Docker-панель для задач, истории ревью и трейсов. Summary depth, top-k
 threshold, graph backend и retrieval ceilings меняют cost/recall; сначала используйте defaults.
 
 Учёт расхода ревью идёт по двум независимым каналам. Клиентский `PreToolUse`-хук плагина
@@ -686,7 +686,8 @@ input, output, cache write, cache read), а не суммируя сырые т�
 | Проверка окружения | `check` |
 | Управление локальной инфраструктурой | `start`, `stop` |
 | Управление индексом | `index`, `status`, `search`, `migrate-branches`, `gc` |
-| Observability UI | `serve` |
+| Управление Docker-панелью | `web install`, `web status`, `web stop` |
+| Запуск локальной сборки фронтенда при разработке | `serve` |
 | Прямой запуск MCP | `reviewer-mcp` |
 
 Текущие options показывает `reviewer COMMAND --help`. `status` не расходует Voyage tokens;
@@ -987,13 +988,31 @@ PR diff уменьшает контекст и даёт warning, а не пор�
 
 ### Web admin
 
-Опциональная web UI показывает review runs, findings, traces и агрегированную статистику:
+При работающем Docker панель устанавливается отдельно от AI-клиента. Команда использует
+образ `ghcr.io/mimfort/rag_for_git/web` с тегом версии установленного Python-пакета.
+Docker выбирает свободный порт на loopback-интерфейсе, CLI выводит адрес панели.
 
 ```bash
-pip install -e ".[web]"
-cd web/frontend && npm install && npm run build && cd ../..
-reviewer serve
+reviewer web install
+reviewer web status
+reviewer web stop
 ```
+
+Для временного запуска через uvx используйте `uvx --from rag-reviewer@latest reviewer web install`.
+Чтобы выбрать порт и открыть брифы и исходники зарегистрированного клона, при первой установке
+выполните `reviewer web install --port 8080 --repo /repos/project`. Параметр `--repo` можно
+повторять. По умолчанию берётся текущий каталог, если он относится к зарегистрированному клону.
+Контейнер получает выбранные данные Git на чтение. В общей папке `docs/superpowers/briefs`
+храните только Markdown-брифы. Тогда новые и заменённые брифы сразу видны в панели.
+Если каталога нет или в нём есть посторонние файлы, панель читает данные из Git и отдельные
+безопасные брифы, доступные при установке. В этом режиме для нового локального файла пересоздайте панель.
+Ссылка вида `/tasks/PRI-236?project=PRI` открывает карточку в выбранном проекте.
+
+На главной странице найдите задачу по ключу, алиасу или части названия. На вкладке «Бриф и код» выберите файл, чтобы увидеть строки из записанной ревизии. Если старый бриф не содержит этой привязки, панель может показать подписанный снимок коммита, в котором сохранена та же копия брифа. Вкладка «PR и ревью» ведёт от связанного PR к отдельному прогону и причине решения по замечанию, когда она записана.
+
+Повторный `install` использует существующую панель. Для смены порта, набора клонов или версии
+образа после обновления пакета выполните `reviewer web stop --remove`, затем
+`reviewer web install` с нужными параметрами. История ревью и проиндексированные задачи хранятся в настроенных базах данных.
 
 Страница **Quality** показывает динамику онлайн-метрики качества брифа solve-task по задачам:
 медиану core-recall (precision показан по задачам линией на графике, отдельной медианы у него нет),
@@ -1009,26 +1028,33 @@ task_key)`, а не факт прогона ревью, поэтому боле�
 графике вместо нуля или ошибки. Присутствующая, но пустая секция — не пропуск, а валидное
 измерение с `predicted = 0`.
 
-В контейнерном сценарии внутренний listen-port отделён от опубликованного loopback-порта. Образ
-собирается один раз, оба порта выбираются при запуске (`database` замените на доступный из
-контейнера Postgres host):
+Для разработки соберите образ из того же checkout, что и editable-установка Python-пакета.
+Установщик использует локальный образ с этим тегом. Docker собирает SPA внутри образа.
 
 ```bash
-docker build -f web/Dockerfile -t rag-reviewer-web .
-docker run --rm \
-  --env PG_DSN=postgresql://reviewer:reviewer@database:5432/reviewer \
-  --env REVIEWER_WEB_PORT=8080 \
-  --publish 127.0.0.1:18000:8080 \
-  rag-reviewer-web
+version=$(python -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
+image="ghcr.io/mimfort/rag_for_git/web:$version"
+docker build -f web/Dockerfile -t "$image" .
+reviewer web install
 ```
 
-Compose-сервис включается явно, поэтому обычный `docker compose up` по-прежнему запускает только
-инфраструктуру:
+При явном включении профиля Compose запускает версионированный образ из реестра и подключает
+панель к обеим базам. Порты контейнера и хоста задаются отдельно.
 
 ```bash
 docker compose --profile web up -d web
 REVIEWER_WEB_PORT=8080 REVIEWER_WEB_PUBLISH_PORT=18000 \
   docker compose --profile web up -d web
+```
+
+При прямом запуске образа укажите адреса баз, доступные из контейнера. Переменная `image`
+в примере задана командой сборки выше.
+
+```bash
+docker run --rm \
+  --env PG_DSN=postgresql://reviewer:reviewer@database:5432/reviewer \
+  --env NEO4J_URI=bolt://graph:7687 --env REVIEWER_WEB_PORT=8080 \
+  --publish 127.0.0.1:18000:8080 "$image"
 ```
 
 Без переопределений внутренний и опубликованный порты равны `8000`.
@@ -1073,6 +1099,12 @@ git config core.hooksPath .githooks
 Последняя команда включает версионируемый хук `pre-commit`: он гоняет `ruff check` по staged
 `.py` и не даёт закоммитить, пока они не чистые. Git не умеет включать хуки сам, поэтому каждый
 клон подключает их один раз. Разовый обход — `git commit --no-verify`.
+
+При разработке интерфейса вне Docker установите `pip install -e ".[web]"`, выполните
+`npm ci && npm run build` в `web/frontend`, затем запустите `reviewer serve`.
+Релизный workflow публикует образ для Linux AMD64 и ARM64 в GHCR до создания тега релиза.
+При первой публикации владелец пакета включает публичный доступ в настройках GHCR.
+[Настройки видимости пакета GitHub](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
 Unit tests запрещают external/localhost sockets и по умолчанию исключают integration:
 

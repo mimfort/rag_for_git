@@ -661,7 +661,7 @@ provider matrix, target discovery, options, setup, and credential rotation.
 
 ### Observability and tuning
 
-`reviewer serve` exposes review history and traces through the optional web extra. Summary depth,
+`reviewer web install` starts the optional Docker panel for tasks, review history and traces. Summary depth,
 top-k threshold, graph backend, and retrieval ceilings change cost/recall trade-offs; start with
 defaults and tune only after observing real misses or excessive context.
 
@@ -681,7 +681,8 @@ not dollar amounts.
 | Validate environment | `check` |
 | Manage local infrastructure | `start`, `stop` |
 | Manage indexes | `index`, `status`, `search`, `migrate-branches`, `gc` |
-| Run observability UI | `serve` |
+| Manage the Docker web panel | `web install`, `web status`, `web stop` |
+| Serve a frontend development build | `serve` |
 | Start MCP directly | `reviewer-mcp` |
 
 Use `reviewer COMMAND --help` for the current option set. `status` does not spend Voyage tokens;
@@ -995,13 +996,31 @@ historical PR diff should reduce context and produce a warning, not invent data.
 
 ### Web admin
 
-The optional web UI shows review runs, findings, traces, and aggregate statistics:
+With Docker running, install the optional panel separately from your AI client.
+The command uses the `ghcr.io/mimfort/rag_for_git/web` image tagged with your installed
+`rag-reviewer` version. Docker assigns a free loopback port and the CLI prints the URL.
 
 ```bash
-pip install -e ".[web]"
-cd web/frontend && npm install && npm run build && cd ../..
-reviewer serve
+reviewer web install
+reviewer web status
+reviewer web stop
 ```
+
+With a temporary launcher, use `uvx --from rag-reviewer@latest reviewer web install`.
+To choose the port and include briefs and source from a registered local clone, run
+`reviewer web install --port 8080 --repo /repos/project` on first install.
+You can repeat `--repo`. The current directory is the default when it belongs to a registered
+clone. The container reads selected Git data through read-only mounts. Keep only Markdown briefs
+in its shared `docs/superpowers/briefs` directory. New and replaced briefs then appear immediately.
+If the directory is absent or contains extra files, the panel uses Git and the individual safe
+brief files available at install time. Recreate it to pick up a new local file in that case.
+A direct link such as `/tasks/PRI-236?project=PRI` opens the task in its project.
+
+Search by task key, alias or title. In the brief, select a citation to inspect code at the recorded revision. For older briefs, the panel can display a separately labelled snapshot from the commit that saved the same brief. Open the PR and review tab to follow a linked PR through its runs to the outcome of an individual finding and its recorded reason.
+
+Running `install` again reuses the panel. To change the port, selected clones, or image version
+after a package upgrade, run `reviewer web stop --remove` followed by `reviewer web install`
+with your desired arguments. Review history and indexed tasks live in the configured databases.
 
 The **Quality** page shows the trend of the solve-task brief quality metric across tasks: median
 core-recall (precision is plotted per task on the trend chart; it has no median of its own), a bulk
@@ -1017,25 +1036,33 @@ brief is missing, or has no `## Relevant code` section at all, the measurement i
 point shows up on the chart instead of a zero or an error. A section that exists but is empty is
 not a skip: it is a valid measurement with `predicted = 0`.
 
-The container keeps its internal listen port separate from the published loopback port. Build it
-once and choose both at runtime (replace `database` with a Postgres host reachable from the
-container):
+For development, build the image from the same checkout as your editable Python installation.
+The installer uses this local tag when present. Building the SPA runs inside Docker.
 
 ```bash
-docker build -f web/Dockerfile -t rag-reviewer-web .
-docker run --rm \
-  --env PG_DSN=postgresql://reviewer:reviewer@database:5432/reviewer \
-  --env REVIEWER_WEB_PORT=8080 \
-  --publish 127.0.0.1:18000:8080 \
-  rag-reviewer-web
+version=$(python -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
+image="ghcr.io/mimfort/rag_for_git/web:$version"
+docker build -f web/Dockerfile -t "$image" .
+reviewer web install
 ```
 
-The Compose service is opt-in, so ordinary `docker compose up` still starts infrastructure only:
+The optional Compose profile uses the versioned registry image and connects it to both database
+services. Choose the internal and published ports independently.
 
 ```bash
 docker compose --profile web up -d web
 REVIEWER_WEB_PORT=8080 REVIEWER_WEB_PUBLISH_PORT=18000 \
   docker compose --profile web up -d web
+```
+
+To run the image directly, set the database endpoints to addresses reachable from the container.
+For example, with `image` from the build command above:
+
+```bash
+docker run --rm \
+  --env PG_DSN=postgresql://reviewer:reviewer@database:5432/reviewer \
+  --env NEO4J_URI=bolt://graph:7687 --env REVIEWER_WEB_PORT=8080 \
+  --publish 127.0.0.1:18000:8080 "$image"
 ```
 
 Without overrides, both the internal and published ports default to `8000`.
@@ -1079,6 +1106,12 @@ git config core.hooksPath .githooks
 The last command enables the tracked `pre-commit` hook: it runs `ruff check` on staged `.py`
 files and blocks the commit when they are not clean. Git cannot enable hooks automatically, so
 every clone opts in once. Bypass a single commit with `git commit --no-verify`.
+
+For frontend development outside Docker, install `pip install -e ".[web]"`, run
+`npm ci && npm run build` in `web/frontend`, then run `reviewer serve`.
+The release workflow publishes the web image for Linux AMD64 and ARM64 to GHCR before
+creating the release tag. On first publication the package owner enables public access
+in the GHCR package settings. [GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
 Unit tests prohibit external and localhost sockets and exclude integration tests by default:
 

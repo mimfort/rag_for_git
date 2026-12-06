@@ -1,0 +1,165 @@
+import { Link, useSearchParams } from 'react-router-dom'
+import type { Finding, RunDetail } from '../api'
+import { fmtDatetime } from '../utils'
+import { useResource } from '../workspace'
+import './task-reviews.css'
+
+type ReviewRun = { id: number; created_at: string; status: string; findings_count: number }
+type PullRequest = {
+  repo: string
+  number: number
+  url: string | null
+  sources: string[]
+  runs: ReviewRun[]
+}
+type ReviewIndex = { key: string; project: string; graph_available: boolean; prs: PullRequest[] }
+type StoredFinding = Finding & { outcome?: string | null; reject_reason?: string | null }
+type StoredRun = Omit<RunDetail, 'findings'> & { findings: StoredFinding[] }
+type Selection = { repo?: string; pr?: number; run?: number; finding?: number }
+
+const runLabels: Record<string, string> = {
+  ok: 'Завершён', error: 'Ошибка', draft_skip: 'Черновик пропущен',
+}
+const outcomeLabels: Record<string, string> = {
+  published_inline: 'Опубликовано в коде',
+  published_summary: 'Опубликовано в сводке',
+  verify_rejected: 'Отклонено при проверке',
+  gate_dropped: 'Отклонено политикой ревью',
+  deduped: 'Дубликат',
+  already_posted: 'Уже публиковалось',
+}
+const sourceLabels: Record<string, string> = {
+  description: 'описание задачи', graph: 'граф задач', brief_quality: 'запись качества брифа',
+}
+
+function outcomeText(finding: StoredFinding, run: StoredRun) {
+  const outcome = finding.outcome
+  if (!outcome) return 'Не записан'
+  // При ошибке публикации история хранит предполагаемый outcome и published=false.
+  if ((outcome === 'published_inline' || outcome === 'published_summary') &&
+      (run.dry_run || (run.status === 'error' && !finding.published))) {
+    const placement = outcome === 'published_inline' ? 'в строке кода' : 'в сводке'
+    return `Запланировано ${placement} · ${run.dry_run ? 'пробный прогон' : 'ошибка публикации'}`
+  }
+  return outcomeLabels[outcome] ?? outcome
+}
+
+function FindingDetail({ finding, run }: { finding: StoredFinding; run: StoredRun }) {
+  return <article className="tr-finding">
+    <h4>Замечание #{finding.id}</h4>
+    <p>{finding.message || 'Текст замечания не записан'}</p>
+    <dl>
+      <dt>Файл</dt><dd><code>{finding.file || 'Не записан'}</code></dd>
+      <dt>Строка</dt><dd>{finding.line ?? 'Не записана'}</dd>
+      <dt>Исход</dt><dd>{outcomeText(finding, run)}</dd>
+      <dt>Причина отклонения</dt><dd>{finding.reject_reason || 'Не записана'}</dd>
+    </dl>
+  </article>
+}
+
+function LoadError({ message, retry }: { message: string; retry: () => void }) {
+  return <div className="tr-notice" role="alert">
+    {message} <button type="button" onClick={retry}>Повторить</button>
+  </div>
+}
+
+export default function TaskReviews({ project, taskKey }: { project: string; taskKey: string }) {
+  const [params] = useSearchParams()
+  const index = useResource<ReviewIndex>(`/api/task-reviews?${new URLSearchParams({ project, key: taskKey })}`)
+  const repo = params.get('reviewRepo')
+  const prNumber = params.get('reviewPr')
+  const runId = params.get('reviewRun')
+  const findingId = params.get('reviewFinding')
+  const pr = index.data?.prs.find(p => p.repo === repo && String(p.number) === prNumber)
+  const run = pr?.runs.find(r => String(r.id) === runId)
+  const detail = useResource<StoredRun>(run ? `/api/runs/${run.id}` : null)
+  const loadedRun = detail.data
+  const matchingRun = loadedRun && loadedRun.id === run?.id && loadedRun.repo === pr?.repo
+    && loadedRun.pr_number === pr?.number ? loadedRun : undefined
+  const finding = matchingRun?.findings.find(f => String(f.id) === findingId)
+  const invalid = (repo !== null || prNumber !== null || runId !== null || findingId !== null) && !pr
+    || (runId !== null || findingId !== null) && !run || !!loadedRun && !matchingRun
+    || !!matchingRun && findingId !== null && !finding
+
+  function target(selection: Selection = {}) {
+    const next = new URLSearchParams(params)
+    for (const [name, value] of Object.entries({
+      reviewRepo: selection.repo, reviewPr: selection.pr, reviewRun: selection.run,
+      reviewFinding: selection.finding,
+    })) {
+      if (value == null) next.delete(name)
+      else next.set(name, String(value))
+    }
+    return { search: next.toString() }
+  }
+
+  const taskParams = new URLSearchParams(target().search)
+  taskParams.delete('tab')
+  const taskTarget = { search: taskParams.toString() }
+
+  function records() {
+    if (index.error) return <LoadError message={index.error} retry={index.retry} />
+    if (!index.data) return <p role="status">Загружаем историю ревью…</p>
+    if (invalid) {
+      return <p className="tr-notice">Выбранная запись не найдена в истории этой задачи. <Link to={target()}>Все PR</Link></p>
+    }
+    if (!pr) {
+      if (!index.data.prs.length) return <p className="tr-empty">Связанные PR не найдены.</p>
+      return index.data.prs.map(p => <Link className="tr-row" key={p.repo + '#' + p.number} to={target({ repo: p.repo, pr: p.number })}>
+        <span><strong>PR #{p.number}</strong><small>{p.repo}</small></span>
+        <span className="tr-row-meta">Прогоны · {p.runs.length} <span aria-hidden="true">›</span></span>
+      </Link>)
+    }
+    const selectedPR = { repo: pr.repo, pr: pr.number }
+    if (!run) return <>
+      <div className="tr-subhead">
+        <h4>Прогоны PR #{pr.number}</h4>
+        {pr.url && <a href={pr.url} target="_blank" rel="noopener noreferrer">Открыть PR ↗</a>}
+      </div>
+      <p className="tr-sources">Источники связи · {pr.sources.map(s => sourceLabels[s] ?? s).join(', ')}</p>
+      {!pr.runs.length && <p className="tr-empty">Для этого PR прогонов ревью пока нет.</p>}
+      {pr.runs.map(r => <Link className="tr-row" key={r.id} to={target({ ...selectedPR, run: r.id })}>
+        <span><strong>Прогон #{r.id}</strong><small>{fmtDatetime(r.created_at)} · {runLabels[r.status] ?? r.status}</small></span>
+        <span className="tr-row-meta">Замечания · {r.findings_count} <span aria-hidden="true">›</span></span>
+      </Link>)}
+    </>
+    if (detail.error) return <LoadError message={detail.error} retry={detail.retry} />
+    if (!matchingRun) return <p role="status">Загружаем замечания…</p>
+    if (finding) return <FindingDetail finding={finding} run={matchingRun} />
+    return <>
+      <h4>Замечания прогона #{run.id}</h4>
+      {!matchingRun.findings.length && <p className="tr-empty">В прогоне нет сохранённых замечаний.</p>}
+      {matchingRun.findings.map(f => <Link className="tr-row" key={f.id}
+        to={target({ ...selectedPR, run: run.id, finding: f.id })}>
+        <span>
+          <strong>{f.file || `Замечание #${f.id}`}{f.line != null && `:${f.line}`}</strong>
+          <small>{f.outcome ? outcomeText(f, matchingRun) : 'Исход не записан'}</small>
+        </span>
+        <span className="tr-arrow" aria-hidden="true">›</span>
+      </Link>)}
+    </>
+  }
+
+  return <section className="task-paper task-reviews" aria-label="Связанные PR и ревью">
+    <div className="tr-header">
+      <h3>Связанные PR и ревью</h3>
+      {index.data && <span className="tr-count" aria-label={`Количество PR: ${index.data.prs.length}`}>{index.data.prs.length}</span>}
+    </div>
+    {index.data && !index.data.graph_available && <p className="tr-notice">Граф задач недоступен. Часть связей с PR может отсутствовать.</p>}
+    {pr && <nav className="tr-crumbs" aria-label="Навигация по ревью">
+      <Link to={taskTarget}>К задаче</Link><span aria-hidden="true">/</span>
+      <Link to={target()}>Все PR</Link><span aria-hidden="true">/</span>
+      <Link to={target({ repo: pr.repo, pr: pr.number })} aria-current={!run ? 'page' : undefined}>
+        {pr.repo} #{pr.number}
+      </Link>
+      {run && <>
+        <span aria-hidden="true">/</span>
+        <Link to={target({ repo: pr.repo, pr: pr.number, run: run.id })} aria-current={!finding ? 'page' : undefined}>
+          Прогон #{run.id}
+        </Link>
+      </>}
+      {finding && <><span aria-hidden="true">/</span><span>Замечание #{finding.id}</span></>}
+    </nav>}
+    {records()}
+  </section>
+}

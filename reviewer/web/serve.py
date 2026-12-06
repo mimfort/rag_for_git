@@ -42,6 +42,8 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> None:
     """Разобрать container args/env и запустить общий server runner."""
     args = _parser().parse_args(argv)
+    from reviewer.web_container_env import prepare_git_views
+    prepare_git_views()
     run_server(args.host, args.port)
 
 

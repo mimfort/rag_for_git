@@ -5,7 +5,8 @@
  * (`fresh_in×1 + output×5 + cache_write×1.25 + cache_read×0.1`, PRI-246/PRI-247),
  * а не долларами: колонка не переименована, честность держится подписью в админке.
  */
-export function fmtUnits(v: number): string {
+export function fmtUnits(v: number | null): string {
+  if (v == null) return '—'
   if (!v) return '0'
   if (v < 1) return v.toFixed(4)
   return Math.round(v).toLocaleString('ru-RU')

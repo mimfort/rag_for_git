@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse
 
 from reviewer.config.settings import Settings
 from reviewer.web.history import ReviewHistory
+from reviewer.web.task_browser import make_task_router
+from reviewer.web.task_reviews import make_task_reviews_router
 
 log = logging.getLogger(__name__)
 
@@ -161,4 +163,6 @@ def make_router(history: ReviewHistory, settings: Settings | None = None) -> API
             log.error("Ошибка при получении качества брифов: %s", exc, exc_info=True)
             raise HTTPException(status_code=500, detail="Внутренняя ошибка сервера") from exc
 
+    router.include_router(make_task_router(history, settings))
+    router.include_router(make_task_reviews_router(history, settings))
     return router

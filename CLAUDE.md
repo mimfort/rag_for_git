@@ -49,7 +49,8 @@ reviewer-mcp                               # запустить MCP-сервер
 # 2. Использовать скилл /rag-reviewer:review-pr (из plugin/)
 #    Плагин вызывает prepare_review → analyze (Claude subagents) → publish_review
 
-# На хосте (для разработки фронта): pip install -e ".[web]" && (cd web/frontend && npm install && npm run build) && reviewer serve
+# Опциональная Docker-панель: reviewer web install [--port PORT] [--repo PATH]
+# Разработка фронтенда на хосте: pip install -e ".[web]" && (cd web/frontend && npm ci && npm run build) && reviewer serve
 ```
 
 Обычный `pytest` не запускает инфраструктуру и по умолчанию **исключает** integration-тесты

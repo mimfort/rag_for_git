@@ -253,7 +253,11 @@ def test_readmes_document_web_container_runtime_ports() -> None:
     ):
         section = _section(_read(filename), heading)
         for marker in (
-            "docker build -f web/Dockerfile -t rag-reviewer-web .",
+            "reviewer web install",
+            "reviewer web status",
+            "reviewer web stop --remove",
+            'docker build -f web/Dockerfile -t "$image" .',
+            "ghcr.io/mimfort/rag_for_git/web:$version",
             "docker run --rm",
             "REVIEWER_WEB_PORT=8080",
             "127.0.0.1:18000:8080",

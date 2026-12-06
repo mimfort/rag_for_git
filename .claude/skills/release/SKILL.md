@@ -9,7 +9,8 @@ Reply in Russian. This skill is maintainer-only tooling for this repository — 
 NOT part of `plugin/`, so it never ships to plugin users and never changes codex manifests digests.
 
 Run it on `dev`, before opening the `dev → main` PR. CI does the rest: on push to `main`
-`.github/workflows/publish.yml` publishes to PyPI, then the `release` job cuts tag `vX.Y.Z` and
+`.github/workflows/publish.yml` publishes the versioned Linux AMD64/ARM64 web image to GHCR and checks
+anonymous access before publishing to PyPI. The `release` job cuts tag `vX.Y.Z` and
 creates a GitHub Release whose body is the `CHANGELOG.md` section for that version.
 
 ## 1. Determine the range
@@ -91,7 +92,8 @@ review the notes get before they are public.
 
 ## 6. Apply, after approval
 
-1. `pyproject.toml` → `project.version`
+1. Set `project.version` in `pyproject.toml` and the matching default
+   `${REVIEWER_VERSION:-X.Y.Z}` for `services.web.image` in `docker-compose.yml`.
 2. `plugin/.claude-plugin/plugin.json` → `version` (must match)
 3. `python scripts/update_codex_plugin_manifest.py` — required whenever the version or anything
    under `plugin/` changed, otherwise install tests go red
@@ -115,9 +117,12 @@ The release commit must first reach `dev` (the default branch), then `main`:
 4. Merge it. **Use the keyring token for every write to a protected branch and for releases**:
    `env -u GITHUB_TOKEN -u GH_TOKEN gh pr merge <N> --merge`. The fine-grained PAT in `GITHUB_TOKEN`
    answers `403 Resource not accessible by personal access token`.
-5. Watch the deploy: `gh run watch` on the `Publish to PyPI` run. The `release` job runs after
+5. Watch the deploy: `gh run watch` on the `Publish to PyPI and GHCR` run. The `release` job runs after
    `publish` and produces tag `vX.Y.Z` plus the GitHub Release.
-6. Verify and report the real result: `gh release view vX.Y.Z` and the PyPI version. If the
+6. Verify and report the real result: `gh release view vX.Y.Z`, the PyPI version, and
+   `docker buildx imagetools inspect ghcr.io/mimfort/rag_for_git/web:X.Y.Z`. On the first
+   publication, set the GHCR package visibility to Public and rerun the job if its anonymous
+   access check failed. If the
    `release` job logged a `::warning::` about a missing CHANGELOG section, the Release body fell
    back to a commit list — fix the section and edit the Release.
 

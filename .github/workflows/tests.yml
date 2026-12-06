@@ -53,3 +53,19 @@ jobs:
           -q
       - run: uv build
       - run: python scripts/verify_launcher_distribution.py dist
+
+  web-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev,web]"
+      - run: pytest -q -m integration tests/web/test_container_smoke.py
+      - name: Проверить переходы по задаче на ноутбуке и телефоне
+        working-directory: web/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npm run test:ui

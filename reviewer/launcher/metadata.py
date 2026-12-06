@@ -125,11 +125,11 @@ COMMAND_PRESENTATION = {
         keywords=("query", "rag", "code"),
     ),
     ("serve",): CommandPresentation(
-        summary="Запустить web-админку",
-        details="Запускает локальный FastAPI-сервер наблюдаемости на заданном host/port.",
+        summary="Запустить панель задач и ревью",
+        details="Запускает веб-панель на заданном адресе и порту.",
         effects=(Effect.NETWORK,),
-        scenarios=("Просмотр истории ревью",),
-        keywords=("web", "history", "dashboard"),
+        scenarios=("Просмотр задач", "Просмотр истории ревью"),
+        keywords=("web", "history", "dashboard", "tasks"),
     ),
     ("start",): CommandPresentation(
         summary="Запустить локальную инфраструктуру",
@@ -157,6 +157,27 @@ COMMAND_PRESENTATION = {
         effects=(Effect.WRITE,),
         scenarios=("Освободить ресурсы машины",),
         keywords=("docker", "compose", "stop"),
+    ),
+    ("web", "install"): CommandPresentation(
+        summary="Установить контейнер веб-панели",
+        details="Получает образ версии текущего reviewer и запускает панель на loopback-порту.",
+        effects=(Effect.NETWORK, Effect.WRITE),
+        scenarios=("Первый запуск панели", "Запуск остановленной панели"),
+        keywords=("docker", "web", "панель"),
+    ),
+    ("web", "status"): CommandPresentation(
+        summary="Показать адрес веб-панели",
+        details="Проверяет состояние контейнера и его опубликованный порт.",
+        effects=(Effect.READ,),
+        scenarios=("Узнать порт панели",),
+        keywords=("docker", "web", "порт"),
+    ),
+    ("web", "stop"): CommandPresentation(
+        summary="Остановить контейнер веб-панели",
+        details="Останавливает панель. Опция --remove удаляет её контейнер.",
+        effects=(Effect.WRITE, Effect.DESTRUCTIVE),
+        scenarios=("Освободить ресурсы", "Сменить порт панели"),
+        keywords=("docker", "web", "stop"),
     ),
     ("update",): CommandPresentation(
         summary="Обновить reviewer и integrations",

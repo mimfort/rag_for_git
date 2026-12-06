@@ -1,13 +1,5 @@
 // ─── Типы ─────────────────────────────────────────────────────────────────────
 
-export interface UsageStage {
-  calls: number
-  input_tokens: number
-  output_tokens: number
-  cache_read_tokens: number
-  cost: number
-}
-
 export interface Run {
   id: number
   created_at: string
@@ -30,8 +22,8 @@ export interface Run {
   verify_rejected: number
   comments_inline: number
   comments_summary: number
-  usage: Record<string, UsageStage>
-  total_cost: number
+  usage: Record<string, unknown> | null
+  total_cost: number | null
   error_text: string | null
 }
 

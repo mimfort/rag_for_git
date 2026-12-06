@@ -27,6 +27,9 @@ VISIBLE_COMMANDS = {
     "status",
     "stop",
     "update",
+    "web install",
+    "web status",
+    "web stop",
 }
 
 

@@ -110,6 +110,10 @@ class ReviewHistory:
                     self._pool.open()
         return self._pool
 
+    def connection(self):
+        """Соединение из общего пула для чтения уже существующих таблиц индекса."""
+        return self._ensure_pool().connection()
+
     def _connect(self):
         """Вернуть соединение из пула, гарантировав наличие/актуальность схемы.
 
