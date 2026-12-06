@@ -6,7 +6,6 @@ import subprocess
 import time
 import uuid
 from collections.abc import Iterator
-from http.client import RemoteDisconnected
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -83,7 +82,8 @@ def test_same_image_serves_http_on_different_internal_ports(
                 with urlopen(url + "tasks/PROJ-1?project=PROJ", timeout=2) as page:
                     assert page.read() == body
                 break
-            except (RemoteDisconnected, URLError) as exc:
+            # Linux may reset an already forwarded socket while Uvicorn starts.
+            except (ConnectionError, TimeoutError, URLError) as exc:
                 last_error = exc
                 time.sleep(0.25)
         else:
