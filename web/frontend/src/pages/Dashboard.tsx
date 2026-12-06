@@ -1,298 +1,104 @@
-import { useState, useEffect } from 'react'
-import {
-  AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
-  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-} from 'recharts'
-import { fetchStats, type Stats } from '../api'
-import { fmtDate, fmtNum, fmtPct, fmtUnits } from '../utils'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Activity, ArrowUpRight } from 'lucide-react'
+import { BarChart, Bar, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import type { Stats } from '../api'
+import { useResource } from '../workspace'
+import { Header, Metric, Ranked, State, dateLabel, tipStyle, usePeriod } from '../components/AnalyticsPanel'
 
-const PERIODS = [
-  { label: '7 дн', value: 7 },
-  { label: '30 дн', value: 30 },
-  { label: '90 дн', value: 90 },
-]
+const categories: Record<string, string> = { correctness: 'Корректность', security: 'Безопасность',
+  performance: 'Производительность', style: 'Стиль', maintainability: 'Сопровождаемость', other: 'Прочее' }
+const severities: Record<string, string> = { critical: 'Критическая', high: 'Высокая', medium: 'Средняя', low: 'Низкая' }
+const colors: Record<string, string> = { critical: '#a94b58', high: '#ad714a', medium: '#c4a26a', low: '#7fa69e' }
+const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 4 })
+const pct = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 })
 
-const CATEGORY_COLORS: Record<string, string> = {
-  correctness:      '#ff4d6d',
-  security:         '#ff8c42',
-  performance:      '#f5a623',
-  style:            '#7c5cff',
-  maintainability:  '#2dd4bf',
-  other:            '#3d4258',
+function activity(stats: Stats) {
+  const costs = new Map(stats.cost_over_time.map(row => [row.date, row.cost]))
+  const runs = stats.runs_over_time
+  if (!runs.length) return { points: [], monthly: false }
+  const first = new Date(runs[0].date)
+  const last = new Date(runs[runs.length - 1].date)
+  const monthly = last.getTime() - first.getTime() > 150 * 86400000
+  const values = new Map<string, { date: string; count: number; cost: number | null }>()
+  const cursor = new Date(first)
+  if (monthly) cursor.setUTCDate(1)
+  while (cursor <= last) {
+    const date = cursor.toISOString().slice(0, 10)
+    values.set(date, { date, count: 0, cost: null })
+    if (monthly) cursor.setUTCMonth(cursor.getUTCMonth() + 1)
+    else cursor.setUTCDate(cursor.getUTCDate() + 1)
+  }
+  for (const row of runs) {
+    const point = values.get(monthly ? row.date.slice(0, 7) + '-01' : row.date)!
+    point.count += row.count
+    const cost = costs.get(row.date)
+    if (cost != null) point.cost = (point.cost ?? 0) + cost
+  }
+  return { points: [...values.values()], monthly }
 }
 
-const SEVERITY_COLORS: Record<string, string> = {
-  critical: '#ff4d6d',
-  high:     '#ff8c42',
-  medium:   '#f5c542',
-  low:      '#5ac8fa',
-}
-
-const SEVERITY_LABELS: Record<string, string> = {
-  critical: 'Критичные',
-  high:     'Высокие',
-  medium:   'Средние',
-  low:      'Низкие',
-}
-
-interface KpiCardProps {
-  label: string
-  value: string
-  sub?: string
-  accent?: string
-  animDelay?: string
-}
-
-function KpiCard({ label, value, sub, accent = 'var(--indigo)', animDelay = '0s' }: KpiCardProps) {
-  return (
-    <div
-      className="kpi-card"
-      style={{ '--kpi-accent': accent, animationDelay: animDelay } as React.CSSProperties}
-    >
-      <div className="kpi-label">{label}</div>
-      <div className="kpi-value">{value}</div>
-      {sub && <div className="kpi-sub">{sub}</div>}
+function Results({ stats }: { stats: Stats }) {
+  const [metric, setMetric] = useState<'count' | 'cost'>('count')
+  const { points, monthly } = activity(stats)
+  const findings = stats.findings_by_category.reduce((sum, item) => sum + item.count, 0)
+  const axisDate = (date: string) => monthly
+    ? new Date(date).toLocaleDateString('ru-RU', { timeZone: 'UTC', month: 'short', year: '2-digit' })
+    : dateLabel(date)
+  return <>
+    <dl className="an-metrics">
+      <Metric title="Прогоны" value={decimal.format(stats.total_runs)} note={stats.last_run ? `Последний · ${dateLabel(stats.last_run, true)}` : 'Прогоны в истории'}/>
+      <Metric title="Замечания после отбора" value={decimal.format(stats.total_findings)} note={`Рассмотрено кандидатов: ${stats.total_analyzed}`}/>
+      <Metric title="Отклонено при проверке" value={stats.verify_reject_rate == null ? '—' : pct.format(stats.verify_reject_rate)}
+        note={`${stats.total_rejected} из ${stats.total_analyzed} кандидатов`}/>
+      <Metric title="Расход, усл. ед." value={stats.total_cost == null ? '—' : decimal.format(stats.total_cost)}
+        note={`Учтено прогонов: ${stats.cost_known_runs} из ${stats.total_runs}`}/>
+    </dl>
+    <section className="an-card an-activity">
+      <div className="an-card-head"><div><h2><Activity size={18}/>Динамика ревью</h2>
+        <p className="an-note">{monthly ? 'По месяцам' : 'По дням'} · UTC
+          {stats.first_run && stats.last_run && ` · ${dateLabel(stats.first_run, true)} — ${dateLabel(stats.last_run, true)}`}</p></div>
+        <div className="an-switch" role="group" aria-label="Показатель графика">
+          <button aria-pressed={metric === 'count'} onClick={() => setMetric('count')}>Прогоны</button>
+          <button aria-pressed={metric === 'cost'} onClick={() => setMetric('cost')}>Расход</button>
+        </div></div>
+      {metric === 'cost' && !stats.cost_known_runs ? <p className="an-muted">В этих прогонах расход не записан.</p>
+        : <div className="an-chart" role="group" aria-label={metric === 'count' ? 'График количества прогонов' : 'График записанного расхода'}>
+          <ResponsiveContainer width="100%" height={225}>
+            <BarChart data={points} margin={{ left: 0, right: 12, top: 9, bottom: 1 }} accessibilityLayer>
+              <CartesianGrid vertical={false} stroke="#dbe4e0" strokeDasharray="3 4"/>
+              <XAxis dataKey="date" tickFormatter={axisDate} minTickGap={30} tickLine={false} axisLine={false} tickMargin={9}/>
+              <YAxis allowDecimals={metric === 'cost'} width={42} tickLine={false} axisLine={false}/>
+              <Tooltip labelFormatter={label => axisDate(String(label))}
+                formatter={(v: number) => [decimal.format(v), metric === 'count' ? 'Прогоны' : 'Расход, усл. ед.']}
+                cursor={{fill:'#e5efeb'}} contentStyle={tipStyle}/>
+              <Bar dataKey={metric} fill={metric === 'count' ? '#08776f' : '#526ca1'} maxBarSize={35} radius={[4,4,0,0]} isAnimationActive={false}/>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>}
+      <div className="an-card-foot"><span>{metric === 'count' ? 'Источник · история прогонов' :
+        `Средний записанный расход · ${stats.avg_cost_per_run == null ? '—' : decimal.format(stats.avg_cost_per_run)} усл. ед./прогон`}</span>
+        <Link to="/runs">Журнал прогонов <ArrowUpRight size={14}/></Link></div>
+    </section>
+    <div className="an-two">
+      <Ranked title="Категории замечаний" note={`Подробных записей в истории: ${findings}`}
+        items={stats.findings_by_category.map(r => ({label: categories[r.category] ?? r.category, value: r.count}))}/>
+      <Ranked title="Серьёзность замечаний" note="По сохранённым карточкам замечаний"
+        items={stats.findings_by_severity.map(r => ({label: severities[r.severity] ?? r.severity, value: r.count, color: colors[r.severity]}))}/>
     </div>
-  )
-}
-
-const tooltipStyle = {
-  background: 'rgba(14,16,24,0.95)',
-  border: '1px solid rgba(255,255,255,0.07)',
-  borderRadius: 8,
-  fontFamily: 'JetBrains Mono, monospace',
-  fontSize: 12,
-  boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
-  backdropFilter: 'blur(12px)',
+  </>
 }
 
 export default function Dashboard() {
-  const [days, setDays] = useState(30)
-  const [stats, setStats] = useState<Stats | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    setLoading(true)
-    setError(null)
-    fetchStats(days)
-      .then(setStats)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false))
-  }, [days])
-
-  return (
-    <div>
-      <div className="page-header">
-        <div className="page-title">Дашборд</div>
-        <div className="page-subtitle">Агрегированная статистика прогонов агента ревью</div>
-      </div>
-
-      <div className="period-selector">
-        {PERIODS.map(p => (
-          <button
-            key={p.value}
-            className={`period-btn${days === p.value ? ' active' : ''}`}
-            onClick={() => setDays(p.value)}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-
-      {loading && (
-        <div className="state-center">
-          <div className="spinner" />
-          <div className="state-msg">Загрузка статистики…</div>
-        </div>
-      )}
-
-      {error && (
-        <div className="state-center">
-          <div className="state-icon">⚠</div>
-          <div className="state-msg">Ошибка загрузки</div>
-          <div className="state-detail">{error}</div>
-        </div>
-      )}
-
-      {!loading && !error && stats && (
-        <>
-          <div className="kpi-grid">
-            <KpiCard
-              label="Прогонов"
-              value={fmtNum(stats.total_runs)}
-              sub={`за ${days} дней`}
-              accent="var(--indigo)"
-              animDelay="0.05s"
-            />
-            <KpiCard
-              label="Суммарно, усл. ед."
-              value={fmtUnits(stats.total_cost)}
-              sub="общие затраты"
-              accent="var(--amber)"
-              animDelay="0.10s"
-            />
-            <KpiCard
-              label="Усл. ед./прогон"
-              value={fmtUnits(stats.avg_cost_per_run)}
-              sub="среднее"
-              accent="var(--amber)"
-              animDelay="0.15s"
-            />
-            <KpiCard
-              label="Находок"
-              value={fmtNum(stats.total_findings)}
-              sub="всего выявлено"
-              accent="var(--teal)"
-              animDelay="0.20s"
-            />
-            <KpiCard
-              label="Отсев verify"
-              value={fmtPct(stats.verify_reject_rate)}
-              sub="отклонено верификатором"
-              accent="var(--sev-critical)"
-              animDelay="0.25s"
-            />
-          </div>
-
-          <div className="charts-grid">
-            {/* Cost over time */}
-            <div className="chart-card anim-1">
-              <div className="chart-title">Расход (усл. ед.)</div>
-              <ResponsiveContainer width="100%" height={190}>
-                <AreaChart data={stats.cost_over_time} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="costGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%"  stopColor="#f5a623" stopOpacity={0.25} />
-                      <stop offset="95%" stopColor="#f5a623" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="0" vertical={false} />
-                  <XAxis dataKey="date" tickFormatter={fmtDate} tick={{ fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <YAxis tickFormatter={(v: number) => fmtUnits(v)} tick={{ fontSize: 10 }} width={54} axisLine={false} tickLine={false} />
-                  <Tooltip
-                    formatter={(v: number) => [fmtUnits(v), 'Расход, усл. ед.']}
-                    labelFormatter={(l: string) => fmtDate(l)}
-                    contentStyle={tooltipStyle}
-                    labelStyle={{ color: 'rgba(255,255,255,0.4)', marginBottom: 4 }}
-                    itemStyle={{ color: '#f5a623' }}
-                    cursor={{ stroke: 'rgba(255,255,255,0.05)', strokeWidth: 1 }}
-                  />
-                  <Area type="monotone" dataKey="cost" stroke="#f5a623" strokeWidth={1.5} fill="url(#costGrad)" dot={false} activeDot={{ r: 3, fill: '#f5a623', stroke: '#08090d', strokeWidth: 2 }} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-
-            {/* Runs over time */}
-            <div className="chart-card anim-2">
-              <div className="chart-title">Прогоны</div>
-              <ResponsiveContainer width="100%" height={190}>
-                <BarChart data={stats.runs_over_time} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="runsGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%"   stopColor="#7c5cff" stopOpacity={0.9} />
-                      <stop offset="100%" stopColor="#7c5cff" stopOpacity={0.3} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="0" vertical={false} />
-                  <XAxis dataKey="date" tickFormatter={fmtDate} tick={{ fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={24} axisLine={false} tickLine={false} />
-                  <Tooltip
-                    formatter={(v: number) => [v, 'Прогонов']}
-                    labelFormatter={(l: string) => fmtDate(l)}
-                    contentStyle={tooltipStyle}
-                    labelStyle={{ color: 'rgba(255,255,255,0.4)', marginBottom: 4 }}
-                    itemStyle={{ color: '#7c5cff' }}
-                    cursor={{ fill: 'rgba(124,92,255,0.04)' }}
-                  />
-                  <Bar dataKey="count" fill="url(#runsGrad)" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-
-            {/* Findings by category */}
-            <div className="chart-card anim-3">
-              <div className="chart-title">По категориям</div>
-              <ResponsiveContainer width="100%" height={210}>
-                <BarChart data={stats.findings_by_category} layout="vertical" margin={{ top: 0, right: 8, left: 72, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="0" horizontal={false} />
-                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <YAxis type="category" dataKey="category" tick={{ fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }} axisLine={false} tickLine={false} />
-                  <Tooltip
-                    formatter={(v: number) => [v, 'Кол-во']}
-                    contentStyle={tooltipStyle}
-                    labelStyle={{ color: 'rgba(255,255,255,0.4)', marginBottom: 4 }}
-                    cursor={{ fill: 'rgba(255,255,255,0.02)' }}
-                  />
-                  <Bar dataKey="count" radius={[0, 4, 4, 0]} maxBarSize={18}>
-                    {stats.findings_by_category.map((entry) => (
-                      <Cell key={entry.category} fill={CATEGORY_COLORS[entry.category] ?? '#3d4258'} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-
-            {/* Findings by severity — donut */}
-            <div className="chart-card anim-4">
-              <div className="chart-title">По серьёзности</div>
-              <ResponsiveContainer width="100%" height={210}>
-                <PieChart>
-                  <Pie
-                    data={stats.findings_by_severity}
-                    dataKey="count"
-                    nameKey="severity"
-                    cx="45%"
-                    cy="50%"
-                    innerRadius={58}
-                    outerRadius={82}
-                    paddingAngle={3}
-                    strokeWidth={0}
-                  >
-                    {stats.findings_by_severity.map((entry) => (
-                      <Cell key={entry.severity} fill={SEVERITY_COLORS[entry.severity] ?? '#3d4258'} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    formatter={(v: number, name: string) => [v, SEVERITY_LABELS[name] ?? name]}
-                    contentStyle={tooltipStyle}
-                    itemStyle={{ color: 'var(--text-primary)' }}
-                  />
-                  {/* Custom legend on the right */}
-                </PieChart>
-              </ResponsiveContainer>
-              {/* Inline legend */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px', marginTop: 4, paddingLeft: 4 }}>
-                {stats.findings_by_severity.map(entry => (
-                  <div key={entry.severity} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{
-                      width: 8, height: 8, borderRadius: '50%',
-                      background: SEVERITY_COLORS[entry.severity] ?? '#3d4258',
-                      flexShrink: 0,
-                    }} />
-                    <span style={{ fontFamily: 'Satoshi, sans-serif', fontSize: 11, color: 'var(--text-secondary)' }}>
-                      {SEVERITY_LABELS[entry.severity] ?? entry.severity}
-                    </span>
-                    <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--text-muted)' }}>
-                      {entry.count}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {stats.total_runs === 0 && (
-            <div className="state-center" style={{ marginTop: 48 }}>
-              <div className="state-icon">○</div>
-              <div className="state-msg">Нет данных за выбранный период</div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'JetBrains Mono, monospace', marginTop: 4 }}>
-                Запустите <span style={{ color: 'var(--amber)' }}>reviewer review owner/repo N</span>
-              </div>
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  )
+  const period = usePeriod()
+  const {data, error, retry} = useResource<Stats>(`/api/stats?days=${period.days}`)
+  return <div className="analytics"><Header title="Статистика ревью" summary="Активность проверок, отбор замечаний и записанный расход." {...period}/>
+    {error ? <State title="Не удалось загрузить статистику" retry={retry}>{error}</State>
+      : !data ? <State title="Загружаем статистику…" loading/>
+      : data.total_runs ? <Results stats={data}/>
+      : <State title={period.days === 'all' ? 'В истории пока нет прогонов' : 'За этот период прогонов нет'}>
+          {period.days === 'all' ? 'Здесь появятся прогоны, сохранённые после ревью PR.' :
+            <button className="an-action" onClick={() => period.select('all')}>Показать всю историю</button>}
+        </State>}
+  </div>
 }

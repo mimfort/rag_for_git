@@ -7,6 +7,7 @@ import re
 import stat
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -67,7 +68,8 @@ def project_clone(repo: str, registered: str, settings: Settings) -> ProjectClon
         project = views[repo].get("project")
         if not isinstance(project, str) or not project.strip():
             return None
-        return ProjectClone(repo, project, git, (Path(root),), snapshots)
+        roots = (Path(root), *(Path(p) for p in views[repo].get("brief_roots", ())))
+        return ProjectClone(repo, project, git, roots, snapshots)
 
     def policy(sha: str) -> str | None:
         raw = git.git("show", f"{sha}:{POLICY_FILE}")
@@ -138,10 +140,81 @@ def _small_blob(git: provenance.GitCheckout, blob: str, limit: int) -> bool:
     return size is not None and size.strip().isdigit() and int(size) <= limit
 
 
-def saved_brief(clone: ProjectClone, keys: list[str]) -> tuple[str, str] | None:
+@lru_cache(maxsize=24)
+def _archive(root: str, refs: tuple[str, ...]) -> dict[str, tuple[str, str]]:
+    # Cache only Git metadata, keyed by immutable tips. No private file bodies are retained.
+    raw = _checkout(root).git("log", *refs, "--format=%x00%H", "--raw", "--no-abbrev", "-z",
+                              "--no-renames", "--diff-filter=AMT", "--", DEFAULT.briefs_dir)
+    if raw is None:
+        raise OSError("История брифов недоступна")
+    entries = iter(raw.split(b"\0"))
+    archive = {}
+    directory = Path(DEFAULT.briefs_dir)
+    sha = ""
+    for entry in entries:
+        field = entry.lstrip(b"\n")
+        if not field:
+            continue
+        if not field.startswith(b":"):
+            sha = field.decode("ascii")
+            continue
+        meta = field.split()
+        path = Path(os.fsdecode(next(entries)))
+        if (len(meta) == 5 and meta[1] in (b"100644", b"100755")
+                and path.parent == directory and path.suffix == ".md" and sha):
+            archive.setdefault(path.name, (sha, meta[3].decode("ascii")))
+    return archive
+
+
+def brief_filenames(clone: ProjectClone) -> tuple[str, ...]:
+    """Existing Markdown brief filenames, including those only available in Git history."""
+    from reviewer.web_container_env import brief_worktrees, container_views
+
+    names = set(_archive(clone.git.root, _history_refs(clone)))
+    roots = list(clone.roots)
+    if container_views() is None:
+        roots.extend(brief_worktrees(clone.git))
+    for root in roots:
+        directory = root / DEFAULT.briefs_dir
+        try:
+            if directory.resolve(strict=True) != directory:
+                continue
+            for file in directory.iterdir():
+                if file.suffix == ".md" and not file.name.startswith("."):
+                    if stat.S_ISREG(file.lstat().st_mode):
+                        names.add(file.name)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue
+    return tuple(sorted(names))
+
+
+def _history_refs(clone: ProjectClone) -> tuple[str, ...]:
+    raw = clone.git.git("for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes")
+    if raw is None:
+        raise OSError("Ветки Git недоступны")
+    return tuple(dict.fromkeys([*clone.snapshots, *raw.decode("ascii").splitlines()]))
+
+
+def _archived_copy(git: provenance.GitCheckout, refs: tuple[str, ...], path: str,
+                   content: bytes | None = None) -> tuple[str, bytes] | None:
+    log = git.git("log", *refs, "--format=%H", "--no-renames", "--diff-filter=AMT", "--", path)
+    if log is None:
+        raise OSError("История брифа недоступна")
+    for sha in log.decode("ascii").splitlines():
+        blob = _regular_blob(git, sha, path)
+        if blob and _small_blob(git, blob, _MAX_BRIEF):
+            raw = git.git("cat-file", "blob", blob)
+            if raw is not None and (content is None or raw == content):
+                return sha, raw
+    return None
+
+
+def saved_brief(clone: ProjectClone, keys: list[str], *,
+                filenames: set[str] | None = None) -> tuple[str, str, str | None] | None:
     patterns = [_brief_name_pattern(k) for k in keys if k]
     def matches(name: str) -> bool:
-        return name.endswith(".md") and any(pattern.search(name) for pattern in patterns)
+        return (name.endswith(".md") and (filenames is None or name in filenames)
+                and any(pattern.search(name) for pattern in patterns))
 
     # Имена датированы. При совпадении имени сохранённая рабочая копия
     # приоритетнее архивной, а при равенстве рабочих копий — каталог запуска.
@@ -163,10 +236,30 @@ def saved_brief(clone: ProjectClone, keys: list[str]) -> tuple[str, str] | None:
                 raise OSError("Бриф недоступен для чтения")
             raw = clone.git.git("cat-file", "blob", blob)
     if not name:
+        from reviewer.web_container_env import brief_worktrees, container_views
+
+        if container_views() is None:
+            for worktree in brief_worktrees(clone.git):
+                local = _working_brief(worktree, matches)
+                if local and local[0] > name:
+                    name, raw = local
+    archived_at = None
+    if not name and patterns:
+        refs = _history_refs(clone)
+        archive = _archive(clone.git.root, refs)
+        for candidate in sorted(archive, reverse=True):
+            if matches(candidate):
+                sha, blob = archive[candidate]
+                if not _small_blob(clone.git, blob, _MAX_BRIEF):
+                    continue
+                raw = clone.git.git("cat-file", "blob", blob)
+                archived_at, name = sha, candidate
+                break
+    if not name:
         return None
     if not raw or len(raw) > _MAX_BRIEF or b"\0" in raw:
         raise OSError("Бриф пуст, слишком велик или записан не в текстовом формате")
-    return f"{DEFAULT.briefs_dir}/{name}", raw.decode("utf-8")
+    return f"{DEFAULT.briefs_dir}/{name}", raw.decode("utf-8"), archived_at
 
 
 def _citations(text: str):
@@ -224,7 +317,8 @@ def _brief_snapshot(clone: ProjectClone, path: str, content: bytes) -> str | Non
         sha = result.strip().decode("ascii") if result else None
         if sha and _regular_blob(clone.git, sha, path) == blob:
             return sha
-    return None
+    archived = _archived_copy(clone.git, _history_refs(clone), path, content)
+    return archived[0] if archived else None
 
 
 def _source_lines(git: provenance.GitCheckout, sha: str, path: str,
@@ -238,9 +332,9 @@ def _source_lines(git: provenance.GitCheckout, sha: str, path: str,
 
 
 def read_brief(clone: ProjectClone, keys: list[str], citation_id: int | None = None,
-               version: str | None = None) -> dict:
+               version: str | None = None, *, filenames: set[str] | None = None) -> dict:
     try:
-        saved = saved_brief(clone, keys)
+        saved = saved_brief(clone, keys, filenames=filenames)
     except (OSError, UnicodeError):
         saved = None
         brief = empty_brief("unavailable", "Не удалось прочитать сохранённый бриф.")
@@ -250,14 +344,14 @@ def read_brief(clone: ProjectClone, keys: list[str], citation_id: int | None = N
         if citation_id is not None:
             raise HTTPException(404, brief["reason"])
         return brief
-    path, text = saved
+    path, text, archived_at = saved
     revision = revision_kind = reason = None
     try:
         metadata, anchors = provenance.read_provenance(text)
     except ValueError as exc:
         metadata, anchors = {}, []
         if str(exc) == "legacy_brief":
-            revision = _brief_snapshot(clone, path, text.encode("utf-8"))
+            revision = archived_at or _brief_snapshot(clone, path, text.encode("utf-8"))
             if revision:
                 revision_kind = "brief_snapshot"
                 reason = ("В брифе не записана ревизия исходного кода. "
@@ -307,4 +401,5 @@ def read_brief(clone: ProjectClone, keys: list[str], citation_id: int | None = N
     visible = "\n".join(row for row in text.splitlines()
                         if not row.startswith(provenance._MARKER) and row != briefs.VERIFIED_CITATIONS_MARKER)
     return {"status": "available", "path": path, "text": visible, "version": fingerprint,
+            "archived_at": archived_at,
             "revision": revision, "revision_kind": revision_kind, "citations": rows, "reason": reason}

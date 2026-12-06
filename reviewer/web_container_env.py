@@ -17,11 +17,12 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from reviewer.compose_lifecycle import COMPOSE_PROJECT
 from reviewer.config.branches import resolve_repo_branches
-from reviewer.config.layers import resolve_policy_data
+from reviewer.config.layers import resolve_policy_data, reviewer_config_root
 from reviewer.config.settings import Settings
 from reviewer.metrics.brief_quality.config import DEFAULT_BRIEFS_DIR
 from reviewer.services.brief_provenance import GitCheckout
 from reviewer.services.repo_id import normalize_repo
+from reviewer.web_repo_projects import BOARD_PROJECTS_ENV, configured_board_projects
 
 _VIEWS = "/var/lib/reviewer/clones"
 _VIEWS_ENV = "REVIEWER_WEB_GIT_VIEWS"
@@ -126,7 +127,73 @@ def _bind(source: Path, destination: str) -> str:
     return out.getvalue().rstrip("\n")
 
 
-def _git_view(selected: Path, registry: list, settings: Settings, dest: str):
+def _git_pointer(file: Path, prefix: bytes = b"") -> Path | None:
+    if not stat.S_ISREG(file.lstat().st_mode):
+        return None
+    with file.open("rb") as stream:
+        raw = stream.read(65536).rstrip(b"\r\n")
+    if not raw.startswith(prefix) or not raw[len(prefix):]:
+        return None
+    return (file.parent / os.fsdecode(raw[len(prefix):])).resolve(strict=True)
+
+
+def brief_worktrees(git: GitCheckout) -> list[Path]:
+    """Другие рабочие деревья того же Git с доступным обычным каталогом брифов."""
+    common = _git_path(git, "--git-common-dir")
+    root = _git_path(git, "--show-toplevel")
+    if not root or not common or common.name != ".git" or common.resolve() != common:
+        return []
+    listing = git.git("worktree", "list", "--porcelain", "-z") or b""
+    result = []
+    for row in listing.split(b"\0"):
+        if not row.startswith(b"worktree "):
+            continue
+        tree = Path(os.fsdecode(row[9:]))
+        briefs = tree / DEFAULT_BRIEFS_DIR
+        if tree == root or not briefs.is_dir() or briefs.resolve() != briefs:
+            continue
+        dotgit = tree / ".git"
+        if dotgit == common:
+            result.append(tree)
+            continue
+        try:
+            # Git records both directions. Checking the small metadata files also
+            # avoids starting two Git processes per tree on every lookup.
+            admin = _git_pointer(dotgit, b"gitdir: ")
+            if (admin and admin.parent == common / "worktrees"
+                    and _git_pointer(admin / "commondir") == common
+                    and _git_pointer(admin / "gitdir") == dotgit):
+                result.append(tree)
+        except (OSError, ValueError):
+            continue
+    return sorted(result)
+
+
+def _regular_brief(file: Path) -> bool:
+    return file.suffix == ".md" and not file.name.startswith(".") and stat.S_ISREG(file.lstat().st_mode)
+
+
+def _changed_briefs(root: Path) -> list[Path]:
+    git = GitCheckout(str(root))
+    git.env["GIT_ALLOW_PROTOCOL"] = ""
+    result = []
+    modified = git.git("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
+                       "--name-only", "-z", "HEAD", "--", DEFAULT_BRIEFS_DIR)
+    new = git.git("ls-files", "--others", "-z", "--", DEFAULT_BRIEFS_DIR)
+    for entry in sorted(set(((modified or b"") + (new or b"")).split(b"\0"))):
+        relative = Path(os.fsdecode(entry))
+        if relative.parent != Path(DEFAULT_BRIEFS_DIR):
+            continue
+        file = root / relative
+        try:
+            if _regular_brief(file) and file.resolve(strict=True) == file:
+                result.append(relative)
+        except FileNotFoundError:
+            continue
+    return result
+
+
+def _git_view(selected: Path, registry: list, settings: Settings, dest: str, *, explicit: bool):
     git = GitCheckout(str(selected))
     git.env["GIT_ALLOW_PROTOCOL"] = ""
     root = _git_path(git, "--show-toplevel")
@@ -136,18 +203,25 @@ def _git_view(selected: Path, registry: list, settings: Settings, dest: str):
         raise ValueError("Не найден рабочий Git-клон со стандартным каталогом .git.")
     if common.resolve() != common or (gitdir != common and gitdir.parent != common / "worktrees"):
         raise ValueError("Не удалось проверить расположение служебных каталогов Git.")
-    # Пути из БД только сравниваются с путями Git указанного пользователем клона;
-    # ни один путь регистрации сам по себе не становится источником bind mount.
+    # Источники bind mount всегда берутся из указанного клона. Для удалённой
+    # рабочей копии из реестра явный --repo может подтвердить точный Git origin.
     worktrees = git.git("worktree", "list", "--porcelain", "-z") or b""
     known = {Path(os.fsdecode(row[9:])) for row in worktrees.split(b"\0") if row.startswith(b"worktree ")}
     if root not in known or not selected.is_relative_to(root) or (gitdir == common and common.parent != root):
         raise ValueError("Указанный каталог не является рабочим деревом этого Git-хранилища.")
-    if gitdir != common and Path(os.fsdecode((gitdir / "gitdir").read_bytes().rstrip(b"\n"))) != root / ".git":
+    if gitdir != common and (
+        _git_pointer(gitdir / "gitdir") != root / ".git"
+        or _git_pointer(root / ".git", b"gitdir: ") != gitdir
+    ):
         raise ValueError("Рабочее дерево не соответствует служебной записи Git.")
     git = GitCheckout(str(root))
     git.env["GIT_ALLOW_PROTOCOL"] = ""
     origin = git.detected_repo()
-    repos = {repo for repo, path in registry if Path(path) in known and (not origin or origin == repo)}
+    repos = {
+        repo for repo, path in registry if (not origin or origin == repo) and (
+            Path(path) in known or (explicit and origin == repo and not Path(path).exists())
+        )
+    }
     if len(repos) != 1:
         raise ValueError("Клон должен однозначно соответствовать репозиторию, зарегистрированному reviewer index.")
     repo = normalize_repo(repos.pop())
@@ -178,13 +252,10 @@ def _git_view(selected: Path, registry: list, settings: Settings, dest: str):
     directory = root / DEFAULT_BRIEFS_DIR
     if directory.is_dir() and directory.resolve() == directory:
         files = list(directory.iterdir())
-        def is_brief(file: Path) -> bool:
-            return (file.suffix == ".md" and not file.name.startswith(".")
-                    and stat.S_ISREG(file.lstat().st_mode))
         def folder_entry(file: Path) -> bool:
             metadata = file.lstat()
             return stat.S_ISREG(metadata.st_mode) and (
-                is_brief(file) or file.name == ".DS_Store"
+                _regular_brief(file) or file.name == ".DS_Store"
                 or (file.name == ".gitkeep" and metadata.st_size == 0)
             )
         if all(folder_entry(file) for file in files):
@@ -194,17 +265,21 @@ def _git_view(selected: Path, registry: list, settings: Settings, dest: str):
         else:
             # Каталог смешанного назначения (напр., есть .env или symlink).
             # Коммиты уже видны в Git; подключаем только изменённые обычные брифы.
-            modified = git.git("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
-                               "--name-only", "-z", "HEAD", "--", DEFAULT_BRIEFS_DIR)
-            new = git.git("ls-files", "--others", "--exclude-standard", "-z", "--", DEFAULT_BRIEFS_DIR)
-            changed = set(((modified or b"") + (new or b"")).split(b"\0"))
-            for file in sorted(files):
-                relative = file.relative_to(root).as_posix()
-                if os.fsencode(relative) in changed and is_brief(file):
-                    mount(file, relative)
+            for relative in _changed_briefs(root):
+                mount(root / relative, relative.as_posix())
     fmt = (git.git("rev-parse", "--show-object-format") or b"sha1").strip().decode("ascii")
-    return repo, {"root": dest, "branches": branches.index, "project": project,
-                  "object_format": fmt}, mounts
+    view = {"root": dest, "branches": branches.index, "project": project, "object_format": fmt}
+    extra_roots = []
+    for tree in brief_worktrees(git):
+        changed = _changed_briefs(tree)
+        if changed:
+            prefix = f"worktrees/{len(extra_roots)}"
+            for relative in changed:
+                mount(tree / relative, f"{prefix}/{relative.as_posix()}")
+            extra_roots.append(f"{dest}/{prefix}")
+    if extra_roots:
+        view["brief_roots"] = extra_roots
+    return repo, view, mounts
 
 
 def container_runtime(settings: Settings, repo_paths: tuple[Path, ...] = ()) -> tuple[list[str], dict[str, str]]:
@@ -212,10 +287,14 @@ def container_runtime(settings: Settings, repo_paths: tuple[Path, ...] = ()) -> 
     args, env = _endpoints(settings)
     views = {}
     selected = list(dict.fromkeys(Path(path).resolve() for path in (repo_paths or (Path.cwd(),))))
-    registry = _registry(settings.pg_dsn) if repo_paths or _git_path(GitCheckout(str(selected[0])), "--show-toplevel") else []
+    needs_registry = (repo_paths or (reviewer_config_root() / "repos").is_dir()
+                      or _git_path(GitCheckout(str(selected[0])), "--show-toplevel"))
+    registry = _registry(settings.pg_dsn) if needs_registry else []
+    env[BOARD_PROJECTS_ENV] = json.dumps(configured_board_projects([repo for repo, _ in registry]), sort_keys=True)
     for path in selected:
         try:
-            repo, view, mounts = _git_view(path, registry, settings, f"{_VIEWS}/{len(views)}")
+            repo, view, mounts = _git_view(path, registry, settings, f"{_VIEWS}/{len(views)}",
+                                           explicit=bool(repo_paths))
         except (OSError, ValueError) as exc:
             if repo_paths:
                 if isinstance(exc, ValueError):
@@ -237,7 +316,11 @@ def container_views() -> dict | None:
     data = json.loads(raw)
     if not isinstance(data, dict) or not all(
         isinstance(view, dict) and isinstance(view.get("root"), str)
-        and re.fullmatch(rf"{_VIEWS}/[0-9]+", view["root"]) for view in data.values()
+        and re.fullmatch(rf"{_VIEWS}/[0-9]+", view["root"])
+        and isinstance(view.get("brief_roots", []), list)
+        and all(isinstance(path, str) and re.fullmatch(re.escape(view["root"]) + r"/worktrees/[0-9]+", path)
+                for path in view.get("brief_roots", []))
+        for view in data.values()
     ):
         raise ValueError("Некорректная конфигурация подключённых репозиториев.")
     return data

@@ -8,6 +8,8 @@ export interface WorkTask {
   project: string
   url: string | null
   repos?: string[]
+  has_brief?: boolean | null
+  origin?: 'brief' | 'index'
 }
 export interface Citation {
   id: number
@@ -25,6 +27,7 @@ export interface TaskDetail {
     status: 'available' | 'missing' | 'unavailable' | 'select_repo'
     path: string | null
     text: string | null
+    archived_at?: string | null
     revision_kind?: string | null
     revision: string | null
     version: string | null
@@ -47,7 +50,8 @@ export function displayKey(task: WorkTask) {
 export function taskPath(task: WorkTask, repo?: string) {
   // Query parameters also preserve project-less tasks from older indexes.
   const params = new URLSearchParams({ project: task.project })
-  if (repo) params.set('repo', repo)
+  const source = repo ?? (task.origin === 'brief' && task.repos?.length === 1 ? task.repos[0] : undefined)
+  if (source) params.set('repo', source)
   return '/tasks/' + encodeURIComponent(task.key) + '?' + params
 }
 
@@ -100,9 +104,9 @@ export function recentTasks(): WorkTask[] {
 }
 
 export function rememberTask(task: WorkTask) {
-  const { key, aliases, title, status, project, url } = task
+  const { key, aliases, title, status, project, url, origin, repos } = task
   const rest = recentTasks().filter(t => t.key !== key || t.project !== project)
   try {
-    localStorage.setItem(recentKey, JSON.stringify([{ key, aliases, title, status, project, url }, ...rest].slice(0, 4)))
+    localStorage.setItem(recentKey, JSON.stringify([{ key, aliases, title, status, project, url, origin, repos }, ...rest].slice(0, 4)))
   } catch { /* История просмотров необязательна в приватном режиме. */ }
 }

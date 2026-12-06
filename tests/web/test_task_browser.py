@@ -73,11 +73,15 @@ def client(checkout, monkeypatch):
     def rows(history, query, args=None):
         if "FROM repo_clone" in query:
             return [(_REPO, str(root))]
+        if args is None:
+            return []
+        if "GROUP BY project, lower(name)" in query:
+            return [(_TASK[4], k.lower(), _TASK[0]) for k in [_TASK[0], *_TASK[1]]]
         if "AS names(name)" in query:
             return [(k,) for k in [_TASK[0], *_TASK[1]]]
         if args.get("project") not in (None, _TASK[4]):
             return []
-        return [_TASK] if args.get("key") in (*_TASK[1], _TASK[0]) else [_TASK[:6]]
+        return [_TASK] if args.get("key") in (*_TASK[1], _TASK[0]) else [(*_TASK[:6], 1, "index")]
 
     monkeypatch.setattr(task_browser, "_rows", rows)
     app = FastAPI()
@@ -171,7 +175,7 @@ def test_legacy_snapshot_is_the_brief_commit_and_never_used_for_changed_text(cli
     assert invalid["revision_kind"] is None and not invalid["citations"][0]["available"]
 
 
-def test_missing_brief_and_untrusted_symlink(client, checkout, tmp_path):
+def test_deleted_brief_uses_git_history_and_ignores_untrusted_symlink(client, checkout, tmp_path):
     root, file, _ = checkout
     file.unlink()
     git(root, "add", "-u")
@@ -180,7 +184,7 @@ def test_missing_brief_and_untrusted_symlink(client, checkout, tmp_path):
     outside.write_text("private")
     file.symlink_to(outside)
     brief = client.get(_KEY, params={"project": "PRI"}).json()["brief"]
-    assert brief["status"] == "missing" and brief["text"] is None
+    assert brief["status"] == "available" and "Бриф" in brief["text"] and "private" not in brief["text"]
 
 
 def test_finds_brief_in_tracked_branch_and_rejects_mismatched_clone(client, checkout):
@@ -233,6 +237,9 @@ def test_brief_names_respect_canonical_ownership_and_project(checkout, tmp_path)
     root, file, _ = checkout
     for name in ("ID-11", "ID-22", "TOKEN-1", "SHARED"):
         (file.parent / f"2026-02-02-{name}-context.md").write_text(name)
+    (file.parent / "2026-03-02-PRI-94-saved.md").write_text(
+        file.read_text().replace("# Бриф", "# Публикация страницы"))
+    (file.parent / "9999-04-04-PRI-94-PRI-77-ambiguous.md").write_text("# Две карточки")
     other_repo = "other/project"
     other = tmp_path / "other"
     git(root, "clone", "-q", str(root), str(other))
@@ -242,7 +249,7 @@ def test_brief_names_respect_canonical_ownership_and_project(checkout, tmp_path)
     git(other, "commit", "-qm", "other project")
     (other / DEFAULT.briefs_dir / "2026-03-01-token-1.md").write_text("Другой проект")
 
-    with psycopg.connect(Settings().pg_dsn) as conn:
+    with psycopg.connect(Settings().pg_dsn, autocommit=True) as conn:
         conn.execute("""CREATE TEMP TABLE tasks (
             id serial PRIMARY KEY, key text, aliases text[], title text, status text,
             project text, url text, description text)""")
@@ -278,13 +285,140 @@ def test_brief_names_respect_canonical_ownership_and_project(checkout, tmp_path)
         legacy = get("shared", "").json()
         assert legacy["task"]["key"] == "ID-66" and legacy["repos"] == []
         assert legacy["brief"]["status"] == "unavailable"
+        page = client.get("/api/tasks", params={"repo": _REPO, "with_brief": True, "limit": 1}).json()
+        assert page["total"] == 5 and page["has_more"]
+        assert page["tasks"][0]["key"] == "ID-44" and page["tasks"][0]["has_brief"] is True
+        second_page = client.get("/api/tasks", params={
+            "repo": _REPO, "with_brief": True, "limit": 5, "offset": 1,
+        }).json()
+        assert [t["key"] for t in second_page["tasks"]] == ["ID-22", "ID-11", "PRI-94", "PRI-10"]
+        assert not second_page["has_more"]
+        missing = client.get("/api/tasks", params={"repo": _REPO, "q": "ID-33"}).json()
+        assert missing["tasks"][0]["has_brief"] is False
+        missing_filtered = client.get("/api/tasks", params={"q": "ID-33", "with_brief": True}).json()
+        assert missing_filtered["total"] == 0
+        other_filtered = client.get("/api/tasks", params={"repo": other_repo, "with_brief": True}).json()
+        assert [t["key"] for t in other_filtered["tasks"]] == ["ID-55"]
+        by_name = {r["repo"]: r for r in client.get("/api/tasks/repositories").json()["repositories"]}
+        assert by_name[_REPO]["task_count"] == 4 and by_name[_REPO]["brief_only_count"] == 2
+        archived = client.get("/api/tasks", params={"q": "Pri-94", "repo": _REPO}).json()
+        assert archived["total"] == 1 and archived["tasks"][0]["origin"] == "brief"
+        extra = get("pri-94").json()
+        assert extra["task"] == {"key": "PRI-94", "project": "PRI", "title": "Публикация страницы",
+                                 "description": "", "url": None, "status": None, "origin": "brief",
+                                 "aliases": []}
+        assert extra["brief"]["path"].endswith("PRI-94-saved.md") and extra["repo"] == _REPO
+        source = client.get("/api/tasks/PRI-94/citations/0", params={
+            "project": "PRI", "repo": _REPO, "version": extra["brief"]["version"],
+        })
+        assert source.json()["lines"][1] == "old source"
+        assert get("PRI-94", repo=other_repo).status_code == 404
+        assert get("PRI-77").status_code == 404
+        legacy_search = client.get("/api/tasks", params={"q": "ID-66"}).json()
+        assert legacy_search["tasks"][0]["has_brief"] is None
+
+
+
+def test_only_per_repository_home_policy_exports_a_board_project(monkeypatch, tmp_path):
+    import json
+    from reviewer.web_repo_projects import configured_board_projects, web_board_projects
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    config = tmp_path / "rag-reviewer"
+    folder = config / "repos" / "team"
+    folder.mkdir(parents=True)
+    (config / "review.yml").write_text("task_board: {type: jira, project: COMMON}")
+    (folder / "repo.yml").write_text("task_board: {type: jira, project: OWN}")
+    (folder / "bad.yml").write_text("task_board: {type: jira, github_token: value, project: OTHER}")
+    repos = ["team/repo", "team/other", "team/bad"]
+    assert configured_board_projects(repos) == {"team/repo": "OWN"}
+    monkeypatch.setenv("REVIEWER_WEB_BOARD_PROJECTS", json.dumps({
+        "team/repo": "MOUNTED", "team/unseen": "X", "team/bad": [],
+    }))
+    assert web_board_projects(repos) == {"team/repo": "MOUNTED"}
+
+
+@pytest.mark.integration
+def test_repository_catalog_filter_and_offset_without_mounting(monkeypatch):
+    import psycopg
+
+    monkeypatch.setenv("REVIEWER_WEB_GIT_VIEWS", "{}")
+    monkeypatch.setenv("REVIEWER_WEB_BOARD_PROJECTS", '{"team/board":"P"}')
+    from reviewer.web import task_repositories
+    monkeypatch.setattr(task_repositories, "_graph_edges", lambda _: [
+        {"repo": "team/graph", "key": "shared", "project": "Q"},
+        {"repo": "team/ambiguous", "key": "shared", "project": ""},
+    ])
+    with psycopg.connect(Settings().pg_dsn, autocommit=True) as conn:
+        conn.execute("""CREATE TEMP TABLE tasks (
+            id serial PRIMARY KEY, key text, aliases text[], title text, status text,
+            project text, url text, description text)""")
+        conn.execute("CREATE TEMP TABLE repo_clone (repo text, path text)")
+        conn.execute("CREATE TEMP TABLE repo_vcs (repo text)")
+        conn.execute("CREATE TEMP TABLE index_meta (repo text, ref text)")
+        conn.execute("CREATE TEMP TABLE review_runs (repo text)")
+        conn.execute("CREATE TEMP TABLE brief_quality (repo text, task_key text)")
+        conn.execute("INSERT INTO repo_clone VALUES ('team/board','/foreign/host/path')")
+        conn.execute("INSERT INTO repo_vcs VALUES ('team/registered')")
+        conn.execute("INSERT INTO index_meta VALUES ('team/indexed','base:dev'), ('','tasks:fake')")
+        conn.execute("INSERT INTO review_runs VALUES ('team/reviews'),('team/reviews'),('team/board')")
+        conn.execute("""INSERT INTO tasks (key, aliases, title, project, description) VALUES
+            ('ID-1', ARRAY['P-1','shared'], 'Первый', 'P', 'https://github.com/team/pr/pull/5'),
+            ('ID-2', ARRAY['P-20'], 'Второй', 'P', 'https://github.com/team/board/pull/6'),
+            ('ID-3', ARRAY['P-21'], 'Третий', 'P', ''),
+            ('ID-4', ARRAY['shared'], 'Четвёртый', 'Q', 'https://bad.test/team/pr/pull/12')""")
+        conn.execute("""INSERT INTO brief_quality VALUES ('team/measured','p-1'),
+            ('team/measured','SHARED'), ('team/ambiguous','shared'), ('team/board','P-1')""")
+        history = Mock()
+        history.connection.side_effect = lambda: nullcontext(conn)
+        app = FastAPI()
+        app.include_router(task_browser.make_task_router(history, Settings()))
+        client = TestClient(app)
+
+        entries = client.get("/api/tasks/repositories").json()["repositories"]
+        by_name = {r["repo"]: r for r in entries}
+        assert "" not in by_name and entries[0]["repo"] == "team/board"
+        assert by_name["team/board"] == {
+            "repo": "team/board", "projects": ["P"], "clone_available": False,
+            "task_count": 3, "run_count": 1, "brief_only_count": 0,
+            "sources": ["brief_quality", "clone_registry", "config", "reviews", "task_pr"],
+        }
+        assert by_name["team/reviews"]["run_count"] == 2 and by_name["team/reviews"]["task_count"] == 0
+        assert by_name["team/registered"]["sources"] == ["vcs"]
+        assert by_name["team/indexed"]["sources"] == ["index"]
+        assert by_name["team/graph"]["task_count"] == 1
+        graph_tasks = client.get("/api/tasks", params={"repo": "team/graph"}).json()["tasks"]
+        assert [t["key"] for t in graph_tasks] == ["ID-4"]
+        for repo, count in (("team/pr", 1), ("team/measured", 1), ("team/ambiguous", 0)):
+            assert by_name[repo]["task_count"] == count
+            rows = client.get("/api/tasks", params={"repo": repo}).json()
+            assert rows["total"] == count and not rows["has_more"]
+            if count:
+                assert [t["key"] for t in rows["tasks"]] == ["ID-1"]
+
+        params = {"repo": "TEAM/BOARD", "limit": 2}
+        page = client.get("/api/tasks", params=params).json()
+        assert page["total"] == 3 and page["has_more"] and page["offset"] == 0
+        assert [t["key"] for t in page["tasks"]] == ["ID-3", "ID-2"]
+        page = client.get("/api/tasks", params={**params, "offset": 2}).json()
+        assert [t["key"] for t in page["tasks"]] == ["ID-1"] and not page["has_more"]
+        empty = client.get("/api/tasks", params={**params, "offset": 99}).json()
+        assert empty["tasks"] == [] and empty["total"] == 3 and not empty["has_more"]
+        card = client.get("/api/tasks/P-1", params={"repo": "team/board", "project": "P"})
+        assert card.status_code == 200 and card.json()["brief"]["status"] == "unavailable"
+        assert client.get("/api/tasks/ID-4", params={"repo": "team/pr", "project": "Q"}).status_code == 404
+        assert client.get("/api/tasks/alone").status_code == 422
+        assert client.get("/api/tasks/alone", params={"project": "P"}).status_code == 404
+        conn.execute("INSERT INTO tasks (key,title,project) VALUES ('repositories','Каталог','Q')")
+        reserved = client.get("/api/tasks/repositories", params={"project": "Q"})
+        assert reserved.status_code == 200 and reserved.json()["task"]["key"] == "repositories"
 
 
 @pytest.mark.integration
 def test_sql_search_exact_alias_recent_title_and_scopes():
     import psycopg
 
-    with psycopg.connect(Settings().pg_dsn) as conn:
+    with psycopg.connect(Settings().pg_dsn, autocommit=True) as conn:
         conn.execute("""CREATE TEMP TABLE tasks (
             id serial PRIMARY KEY, key text, aliases text[], title text, status text,
             project text, url text, description text)""")

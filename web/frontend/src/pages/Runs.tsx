@@ -1,172 +1,62 @@
-import { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { fetchRuns, type Run } from '../api'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ArrowDown, ArrowRight, GitPullRequest } from 'lucide-react'
+import type { Run, RunsResponse } from '../api'
 import { fmtDatetime, fmtDuration, fmtUnits } from '../utils'
+import { RepoSelect, useRepositories } from '../components/Repositories'
+import { usePagedList } from '../usePagedList'
+import { Message } from './Tasks'
 
-const LIMIT = 50
+const statuses = { ok: 'Завершён', error: 'Ошибка', draft_skip: 'Черновик пропущен' }
+async function readRuns(response: Response) {
+  const page: RunsResponse = await response.json()
+  return { rows: page.runs, hasMore: page.runs.length === page.limit }
+}
 
-function StatusBadge({ status }: { status: Run['status'] }) {
-  if (status === 'ok')         return <span className="badge badge-ok">ok</span>
-  if (status === 'error')      return <span className="badge badge-error">error</span>
-  if (status === 'draft_skip') return <span className="badge badge-draft">draft</span>
-  return <span className="badge">{status}</span>
+function RunRow({ run }: { run: Run }) {
+  return <Link className="run-row" to={'/runs/' + run.id} aria-label={'Прогон #' + run.id + ' · ' + run.repo + ' PR #' + run.pr_number}>
+    <span className="run-identity"><span className="run-symbol"><GitPullRequest size={16}/></span><span>
+      <strong>{run.repo} <em>#{run.pr_number}</em></strong>
+      <small>Прогон #{run.id} · {fmtDatetime(run.created_at)}</small>
+    </span></span>
+    <span className={'run-state ' + run.status}><i/>{statuses[run.status] ?? run.status}</span>
+    <span className="run-measure" title="Оставлено / рассмотрено замечаний">{run.findings_kept} / {run.findings_analyzed}</span>
+    <span className="run-measure run-duration">{fmtDuration(run.duration_ms)}</span>
+    <span className="run-measure run-cost" title="Условные единицы">{fmtUnits(run.total_cost)}</span>
+    <ArrowRight size={15} className="run-arrow"/>
+  </Link>
 }
 
 export default function Runs() {
-  const navigate = useNavigate()
-  const [runs,    setRuns]    = useState<Run[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error,   setError]   = useState<string | null>(null)
-  const [offset,  setOffset]  = useState(0)
-  const [hasMore, setHasMore] = useState(false)
-
-  const [filterRepo,   setFilterRepo]   = useState('')
-  const [filterStatus, setFilterStatus] = useState('')
-
-  const load = useCallback((off: number) => {
-    setLoading(true)
-    setError(null)
-    fetchRuns({
-      repo:   filterRepo   || undefined,
-      status: filterStatus || undefined,
-      limit:  LIMIT,
-      offset: off,
-    })
-      .then(r => {
-        setRuns(r.runs)
-        setHasMore(r.runs.length === LIMIT)
-      })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false))
-  }, [filterRepo, filterStatus])
-
-  useEffect(() => {
-    setOffset(0)
-    load(0)
-  }, [load])
-
-  const goNext = () => { const next = offset + LIMIT; setOffset(next); load(next) }
-  const goPrev = () => { const prev = Math.max(0, offset - LIMIT); setOffset(prev); load(prev) }
-
-  return (
-    <div>
-      <div className="page-header">
-        <div className="page-title">Прогоны</div>
-        <div className="page-subtitle">История запусков агента ревью</div>
-      </div>
-
-      <div className="table-card">
-        <div className="table-toolbar">
-          <span className="toolbar-title">Фильтры</span>
-          <input
-            className="input-field"
-            placeholder="owner/repo"
-            value={filterRepo}
-            onChange={e => setFilterRepo(e.target.value)}
-            style={{ width: 180 }}
-          />
-          <select
-            className="select-field"
-            value={filterStatus}
-            onChange={e => setFilterStatus(e.target.value)}
-          >
-            <option value="">Все статусы</option>
-            <option value="ok">ok</option>
-            <option value="error">error</option>
-            <option value="draft_skip">draft_skip</option>
-          </select>
-        </div>
-
-        {loading ? (
-          <div className="state-center">
-            <div className="spinner" />
-            <div className="state-msg">Загрузка прогонов…</div>
-          </div>
-        ) : error ? (
-          <div className="state-center">
-            <div className="state-icon">⚠</div>
-            <div className="state-msg">Ошибка загрузки</div>
-            <div className="state-detail">{error}</div>
-          </div>
-        ) : runs.length === 0 ? (
-          <div className="state-center">
-            <div className="state-icon">○</div>
-            <div className="state-msg">Прогонов не найдено</div>
-          </div>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table>
-              <thead>
-                <tr>
-                  <th>Время</th>
-                  <th>Репо / PR</th>
-                  <th>Модель</th>
-                  <th>Статус</th>
-                  <th title="reviewed / skipped / failed">Файлы</th>
-                  <th title="kept / analyzed">Находки</th>
-                  <th title="inline / summary">Коммент.</th>
-                  <th>Длит.</th>
-                  <th>Стоимость</th>
-                </tr>
-              </thead>
-              <tbody>
-                {runs.map(run => (
-                  <tr
-                    key={run.id}
-                    className="clickable"
-                    onClick={() => navigate(`/runs/${run.id}`)}
-                  >
-                    <td className="td-mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                      {fmtDatetime(run.created_at)}
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span className="mono" style={{ fontSize: 12 }}>
-                          <span style={{ color: 'var(--indigo)' }}>{run.repo}</span>
-                          <span style={{ color: 'var(--text-muted)' }}>#{run.pr_number}</span>
-                        </span>
-                        {run.dry_run && <span className="badge badge-dry">dry-run</span>}
-                      </div>
-                    </td>
-                    <td>
-                      <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {run.model.length > 28 ? run.model.slice(0, 26) + '…' : run.model}
-                      </span>
-                    </td>
-                    <td><StatusBadge status={run.status} /></td>
-                    <td className="td-mono">
-                      <span style={{ color: 'var(--ok)' }}>{run.files_reviewed}</span>
-                      {run.files_skipped > 0 && <span style={{ color: 'var(--text-muted)' }}> +{run.files_skipped}ск</span>}
-                      {run.files_failed  > 0 && <span style={{ color: 'var(--sev-high)' }}> {run.files_failed}ош</span>}
-                    </td>
-                    <td className="td-mono">
-                      <span style={{ color: 'var(--amber)' }}>{run.findings_kept}</span>
-                      <span style={{ color: 'var(--text-muted)' }}>/{run.findings_analyzed}</span>
-                    </td>
-                    <td className="td-mono" style={{ color: 'var(--text-muted)' }}>
-                      {run.comments_inline}i&nbsp;/&nbsp;{run.comments_summary}с
-                    </td>
-                    <td className="td-mono" style={{ color: 'var(--text-secondary)' }}>
-                      {fmtDuration(run.duration_ms)}
-                    </td>
-                    <td className="td-mono" style={{ color: 'var(--amber)' }}>
-                      {fmtUnits(run.total_cost)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        <div className="pagination">
-          <span className="pagination-info">
-            {runs.length > 0 ? `${offset + 1}–${offset + runs.length}` : '0'} записей
-          </span>
-          <button className="btn" onClick={goPrev} disabled={offset === 0}>← Назад</button>
-          <button className="btn" onClick={goNext} disabled={!hasMore}>Вперёд →</button>
-        </div>
-      </div>
+  const [params, setParams] = useSearchParams()
+  const repo = params.get('repo') ?? ''
+  const status = params.get('status') ?? ''
+  const catalog = useRepositories()
+  const filters = new URLSearchParams()
+  if (repo) filters.set('repo', repo)
+  if (status) filters.set('status', status)
+  const list = usePagedList('/api/runs?' + filters, 50, readRuns)
+  function change(name: string, value: string) {
+    const next = new URLSearchParams(params)
+    if (value) next.set(name, value); else next.delete(name)
+    setParams(next, { preventScrollReset: true })
+  }
+  return <div className="runs-page">
+    <div className="work-heading"><h1>Прогоны ревью</h1></div>
+    <div className="run-controls"><RepoSelect repos={catalog.data?.repositories ?? []} value={repo} choose={r => change('repo', r)}/>
+      <select aria-label="Статус прогона" value={status} onChange={e => change('status', e.target.value)}>
+        <option value="">Все статусы</option>
+        {Object.entries(statuses).map(([v, label]) => <option value={v} key={v}>{label}</option>)}
+      </select>
     </div>
-  )
+    {catalog.error && <Message title="Не удалось загрузить список репозиториев" text={catalog.error} retry={catalog.retry}/>}
+    {list.rows.length > 0 && <div className="run-table result-box">
+      <div className="run-head"><span>Репозиторий / PR</span><span>Статус</span><span>Замечания</span><span>Время</span><span>Усл. ед.</span></div>
+      {list.rows.map(run => <RunRow run={run} key={run.id}/>)}
+    </div>}
+    {!list.rows.length && !list.error && <Message title={list.loading ? 'Загружаем прогоны…' : 'Сохранённых прогонов нет'}
+      text={!list.loading && (status || repo) ? 'Измените репозиторий или статус, чтобы посмотреть другие прогоны.' : undefined}/>}
+    {list.error && <Message title="Не удалось загрузить прогоны" text={list.error} retry={list.retry}/>}
+    {list.rows.length > 0 && <div className="list-footer"><span role="status">Показано прогонов: {list.rows.length}</span>
+      {list.hasMore && <button className="more-button" disabled={list.loading} onClick={list.next}><ArrowDown size={15}/>{list.loading ? 'Загружаем…' : 'Показать ещё'}</button>}</div>}
+  </div>
 }

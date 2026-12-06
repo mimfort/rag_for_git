@@ -1013,10 +1013,17 @@ You can repeat `--repo`. The current directory is the default when it belongs to
 clone. The container reads selected Git data through read-only mounts. Keep only Markdown briefs
 in its shared `docs/superpowers/briefs` directory. New and replaced briefs then appear immediately.
 If the directory is absent or contains extra files, the panel uses Git and the individual safe
-brief files available at install time. Recreate it to pick up a new local file in that case.
+brief files available at install time. Recreate it to pick up a new local file in that case. At installation,
+uncommitted Markdown briefs in other linked worktrees of the selected clone are also mounted
+individually. If an indexed clone path was removed, explicitly pass a local clone with the same
+registered Git origin using `--repo`.
 A direct link such as `/tasks/PRI-236?project=PRI` opens the task in its project.
 
-Search by task key, alias or title. In the brief, select a citation to inspect code at the recorded revision. For older briefs, the panel can display a separately labelled snapshot from the commit that saved the same brief. Open the PR and review tab to follow a linked PR through its runs to the outcome of an individual finding and its recorded reason.
+Select a repository and search by task key, alias or title. The brief filter shows entries with a saved Markdown file. The panel searches mounted worktrees and local Git history, including briefs removed from the current revision. A brief that has no indexed board card can still be opened by the project key in its filename.
+
+Select a citation to inspect code at the recorded revision. For older briefs, the panel can display a separately labelled snapshot from the commit that saved the same brief. Open the PR and review tab to follow a linked PR through its runs to the outcome of an individual finding and its recorded reason.
+
+Statistics and brief quality open on the entire history. Use `reviewer measure-briefs <clone-path>` to calculate quality from saved briefs and merge commits. The quality view reports measured tasks and explains why some comparisons could not be scored.
 
 Running `install` again reuses the panel. To change the port, selected clones, or image version
 after a package upgrade, run `reviewer web stop --remove` followed by `reviewer web install`

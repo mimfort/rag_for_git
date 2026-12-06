@@ -100,13 +100,16 @@ export default function TaskPage() {
         <CitationNote citation={c}/></span>
       {c.available && <ArrowUpRight size={15}/>}</button></li>
   return <div key={keyAndProject} className="task-detail">
-    <div className="detail-meta"><span className="key-chip">{displayKey(task)}</span><StatusTag value={task.status}/>
+    <div className="detail-meta"><span className="key-chip">{displayKey(task)}</span><StatusTag value={task.status}/>{task.origin === 'brief' && <span className="brief-origin">Из сохранённого брифа</span>}
       {board && <a className="board-link" href={board} target="_blank" rel="noreferrer">На доске <ArrowUpRight size={14}/></a>}</div>
     <h1>{task.title}</h1>
     <nav className="task-tabs" aria-label="Разделы задачи">{tabs.map(({id,label,Icon}) =>
       <button key={id} type="button" className={tab === id ? 'chosen' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => setValue('tab',id)}><Icon size={16}/>{label}</button>)}</nav>
-    {tab === 'review' ? <TaskReviews project={project} taskKey={key}/> :
-      tab === 'task' ? <section className="task-paper"><h2>Постановка задачи</h2>{task.description ? <DocumentText>{task.description}</DocumentText> : <Message title="Описание отсутствует"/>}</section> :
+    {tab === 'review' ? (task.origin === 'brief' ? <section className="task-paper">
+      <Message title="Связи задачи с PR недоступны" text="Для этой записи доступен только сохранённый бриф. Связи с ревью появятся после индексации карточки доски."/>
+      {data.repo && <Link className="inline-action" to={'/runs?' + new URLSearchParams({ repo: data.repo })}>Прогоны репозитория <ArrowUpRight size={14}/></Link>}
+    </section> : <TaskReviews project={project} taskKey={key}/>) :
+      tab === 'task' ? <section className="task-paper"><h2>Постановка задачи</h2>{task.description ? <DocumentText>{task.description}</DocumentText> : <Message title={task.origin === 'brief' ? 'Карточки нет в локальном индексе доски' : 'Описание отсутствует'} text={task.origin === 'brief' ? 'Сохранённый файл доступен на вкладке «Бриф и код».' : undefined}/>}</section> :
       <div className={'brief-layout' + (selected ? ' split' : '')}>
         <section className="task-paper">
           <div className="paper-heading"><h2><BookOpen size={19}/>Бриф задачи</h2>
@@ -114,6 +117,7 @@ export default function TaskPage() {
           </div>
           {brief.status === 'available' ? <>
             {hasCitation && !selected && <Message title="Ссылка на фрагмент устарела" text="Выберите файл в текущей версии брифа."/>}
+            {brief.archived_at && <p className="archive-note"><GitCommitHorizontal size={15}/>Из истории Git · <code>{brief.archived_at.slice(0, 10)}</code></p>}
             {summary && <div className="brief-summary"><DocumentText>{summary}</DocumentText></div>}
             {brief.reason && <p className="brief-note">{brief.reason}</p>}
             {brief.citations.length > 0 && <div className="citation-list"><h3>Файлы в брифе <span>{brief.citations.length}</span></h3><ul>{brief.citations.map(citationRow)}</ul></div>}

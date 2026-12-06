@@ -147,3 +147,59 @@ def test_invalid_dsn_redacts_password(monkeypatch, tmp_path):
     with pytest.raises(ValueError) as error:
         runtime.container_runtime(Settings(_env_file=None, pg_dsn="invalid PRIVATE-DSN"))
     assert "PRIVATE-DSN" not in str(error.value)
+
+
+def test_sibling_worktree_contributes_only_uncommitted_regular_briefs(checkout, monkeypatch):
+    root, linked = checkout
+    folder = linked / DEFAULT_BRIEFS_DIR
+    (folder / "archived.md").write_text("already committed")
+    _git(linked, "add", str(folder / "archived.md"))
+    _git(linked, "commit", "-qm", "archived")
+    (linked / ".gitignore").write_text("*.md\n")
+    args, env = runtime.container_runtime(Settings(_env_file=None), (root,))
+    view = json.loads(env["REVIEWER_WEB_GIT_VIEWS"])["team/repo"]
+    destination, = view["brief_roots"]
+    sibling_files = {dst: src for dst, src in _mounts(args).items() if dst.startswith(destination)}
+    assert sibling_files == {f"{destination}/{DEFAULT_BRIEFS_DIR}/PRI-4.md": folder / "PRI-4.md"}
+    monkeypatch.setenv("REVIEWER_WEB_GIT_VIEWS", json.dumps({"team/repo": view}))
+    assert runtime.container_views()["team/repo"]["brief_roots"] == [destination]
+    view["brief_roots"] = ["/etc"]
+    monkeypatch.setenv("REVIEWER_WEB_GIT_VIEWS", json.dumps({"team/repo": view}))
+    with pytest.raises(ValueError):
+        runtime.container_views()
+
+
+def test_stale_registration_accepts_only_explicit_same_origin(checkout, monkeypatch, tmp_path):
+    root, _ = checkout
+    monkeypatch.setattr(runtime, "_registry", lambda _: [("team/repo", str(tmp_path / "removed"))])
+    settings = Settings(_env_file=None)
+    _, env = runtime.container_runtime(settings, (root,))
+    assert set(json.loads(env["REVIEWER_WEB_GIT_VIEWS"])) == {"team/repo"}
+    monkeypatch.chdir(root)
+    _, env = runtime.container_runtime(settings)
+    assert json.loads(env["REVIEWER_WEB_GIT_VIEWS"]) == {}
+    _git(root, "remote", "set-url", "origin", "https://github.com/other/repo.git")
+    with pytest.raises(ValueError, match="зарегистрированному"):
+        runtime.container_runtime(settings, (root,))
+
+
+def test_configured_board_projects_follow_registry_outside_checkout(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "rag-reviewer" / "repos" / "team"
+    folder.mkdir(parents=True)
+    (folder / "repo.yml").write_text("task_board: {type: jira, project: PRI}\n")
+    (folder / "other.yml").write_text("task_board: {type: jira, project: UNREGISTERED}\n")
+    monkeypatch.setattr(runtime, "_registry", lambda _: [("team/repo", "/removed")])
+    monkeypatch.setattr(runtime, "_published_port", lambda *_: None)
+    _, env = runtime.container_runtime(Settings(_env_file=None))
+    assert json.loads(env["REVIEWER_WEB_BOARD_PROJECTS"]) == {"team/repo": "PRI"}
+    assert json.loads(env["REVIEWER_WEB_GIT_VIEWS"]) == {}
+
+
+def test_sibling_worktree_requires_its_reciprocal_git_pointer(checkout):
+    root, linked = checkout
+    git = runtime.GitCheckout(str(root))
+    assert linked in runtime.brief_worktrees(git)
+    (linked / ".git").write_text(f"gitdir: {root / '.git'}\n")
+    assert linked not in runtime.brief_worktrees(git)

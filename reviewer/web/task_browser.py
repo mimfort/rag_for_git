@@ -2,16 +2,22 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 import os
+import re
 import time
-from functools import lru_cache
+from contextlib import asynccontextmanager
+from threading import Lock
 
 from fastapi import APIRouter, HTTPException, Query
 from psycopg import OperationalError
 from psycopg.errors import UndefinedTable
+from psycopg.types.json import Jsonb
 
 from reviewer.config.settings import Settings
+from reviewer.graph.store import GraphStore
 from reviewer.web.history import ReviewHistory
+from reviewer.web.task_repositories import BriefIndex, Repository, build_brief_index, build_catalog, repository_rows
 from reviewer.web.task_briefs import ProjectClone, empty_brief, project_clone, read_brief
 
 log = logging.getLogger(__name__)
@@ -34,7 +40,7 @@ def _rows(history: ReviewHistory, query: str, args: dict | None = None) -> list:
 def _task(row: tuple) -> dict:
     key, aliases, title, status, project, url = row[:6]
     return {"key": key, "aliases": aliases or [], "title": title, "status": status,
-            "project": project, "url": url}
+            "project": project, "url": url, "origin": "index"}
 
 
 def read_task(history: ReviewHistory, key: str, project: str) -> dict:
@@ -87,48 +93,175 @@ def _clone(repo: str, path: str, settings: Settings) -> ProjectClone | None:
 
 def make_task_router(history: ReviewHistory, settings: Settings | None = None) -> APIRouter:
     """Роутер включается в общий /api за той же проверкой доступа, что и история."""
-    router = APIRouter(prefix="/api/tasks")
     settings = settings or Settings()
+    graph: GraphStore | None = None
 
-    # При наборе поискового запроса набор проектов тот же. Кэшируем только
-    # соответствие repo → project, без Git-объектов и пользовательских текстов.
-    @lru_cache(maxsize=1)
-    def catalog(registered: tuple, cwd: str, time_bucket: int) -> dict:
-        return {repo: (clone.project, path) for repo, path in registered
-                if (clone := _clone(repo, path, settings))}
+    @asynccontextmanager
+    async def lifespan(app):
+        nonlocal graph
+        try:
+            graph = GraphStore(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password,
+                               connection_timeout=min(settings.neo4j_connection_timeout, 2),
+                               acquisition_timeout=min(settings.neo4j_acquisition_timeout, 2),
+                               max_retry_time=0)
+        except Exception as exc:
+            log.debug("Граф недоступен для каталога: %s", type(exc).__name__)
+        try:
+            yield
+        finally:
+            if graph is not None:
+                graph.close()
+                graph = None
 
-    def projects() -> dict:
-        records = _rows(history, "SELECT repo, path FROM repo_clone ORDER BY repo")
-        return catalog(tuple(records), os.getcwd(), int(time.monotonic() // 10))
+    router = APIRouter(prefix="/api/tasks", lifespan=lifespan)
+
+    # Набор свидетельств общий для ввода запроса и обхода страниц. Хостовые
+    # пути остаются на сервере; перед чтением файла клон проверяется заново.
+    catalog_lock = Lock()
+    cache_key = None
+    expires = 0.0
+    catalog: dict[str, Repository] = {}
+    brief_index: BriefIndex | None = None
+
+    def sources(*, include_files: bool = False):
+        nonlocal cache_key, expires, catalog, brief_index
+        registered = tuple(_rows(history, "SELECT repo, path FROM repo_clone ORDER BY repo"))
+        signature = (registered, os.getcwd())
+
+        def rows(query, args=None):
+            return _rows(history, query, args)
+
+        # Главная загружает несколько панелей параллельно. Общий снимок собирает
+        # один запрос; другие потоки переиспользуют результат на протяжении TTL.
+        with catalog_lock:
+            if signature != cache_key or time.monotonic() >= expires:
+                catalog = build_catalog(rows, registered, lambda r, p: _clone(r, p, settings), graph)
+                cache_key = signature
+                expires = time.monotonic() + 10
+                brief_index = None
+            if include_files and brief_index is None:
+                brief_index = build_brief_index(rows, catalog)
+                expires = time.monotonic() + 10
+            return catalog, brief_index or BriefIndex()
+
+    @router.get("/repositories")
+    def list_repositories(project: str | None = Query(None, max_length=256),
+                          repo: str | None = Query(None, max_length=512)) -> dict:
+        if project is not None:
+            # Прямая ссылка на старую задачу с буквальным ключом 'repositories'.
+            return detail("repositories", project, repo)
+        entries, files = sources(include_files=True)
+        totals = _rows(history, "SELECT project, count(*) FROM tasks GROUP BY project")
+        keys = sorted({key for entry in entries.values() for key in entry.task_keys})
+        direct = (_rows(history, "SELECT key, project FROM tasks WHERE key = ANY(%(keys)s)",
+                        {"keys": keys}) if keys else [])
+        extra_counts = Counter(r for locations in files.additional.values() for r in locations)
+        return {"repositories": repository_rows(entries, totals, direct, extra_counts)}
 
     @router.get("")
     def search_tasks(q: str = Query("", max_length=256),
                      project: str | None = Query(None, max_length=256),
+                     repo: str | None = Query(None, max_length=512),
+                     with_brief: bool = False,
+                     offset: int = Query(0, ge=0),
                      limit: int = Query(50, ge=1, le=200)) -> dict:
         q = q.strip()
+        records, briefs = sources(include_files=True)
+        files = briefs.confirmed
+        if repo is not None:
+            repo = repo.strip().lower()
+        scope = records.get(repo) if repo is not None else None
+        available = set()
+        if with_brief:
+            available = (files.get(repo, set()) if repo is not None
+                         else set().union(*files.values()))
+        extras = [{"project": p, "key": k, "filename": max(
+                    name for r, names in locations.items() if repo is None or r == repo for name in names)}
+                  for (p, k), locations in briefs.additional.items()
+                  if (repo is None or repo in locations) and (project is None or p == project)]
         rows = _rows(history, f"""
-            SELECT {_FIELDS} FROM tasks
-            WHERE (%(project)s::text IS NULL OR project = %(project)s) AND (
-                %(q)s = '' OR strpos(lower(title), lower(%(q)s)) > 0
-                OR strpos(lower(key), lower(%(q)s)) > 0 OR EXISTS (
-                    SELECT 1 FROM unnest(aliases) a WHERE strpos(lower(a), lower(%(q)s)) > 0
+            WITH candidates AS (
+                SELECT {_FIELDS}, id, 'index' AS origin, '' AS filename FROM tasks
+                WHERE (%(project)s::text IS NULL OR project = %(project)s)
+                    AND (NOT %(with_brief)s OR key = ANY(%(available)s::text[])) AND
+                    (%(all_repos)s OR project = ANY(%(boards)s::text[]) OR key = ANY(%(codes)s::text[]))
+                UNION ALL
+                SELECT e.key, ARRAY[]::text[], 'Бриф ' || e.key, NULL, e.project, NULL,
+                       NULL, 'brief', e.filename
+                FROM jsonb_to_recordset(%(extras)s) AS e(project text, key text, filename text)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM tasks t WHERE t.project = e.project AND
+                    (lower(t.key) = lower(e.key) OR EXISTS (
+                        SELECT 1 FROM unnest(t.aliases) a WHERE lower(a) = lower(e.key)
+                    ))
                 )
+            ), matched AS (
+                SELECT *, (lower(key) = lower(%(q)s) OR EXISTS (
+                    SELECT 1 FROM unnest(aliases) a WHERE lower(a) = lower(%(q)s)
+                )) AS exact FROM candidates
+                WHERE %(q)s = '' OR strpos(lower(title), lower(%(q)s)) > 0
+                    OR strpos(lower(key), lower(%(q)s)) > 0 OR EXISTS (
+                        SELECT 1 FROM unnest(aliases) a WHERE strpos(lower(a), lower(%(q)s)) > 0
+                    )
             )
-            ORDER BY (lower(key) = lower(%(q)s) OR EXISTS (
-                SELECT 1 FROM unnest(aliases) a WHERE lower(a) = lower(%(q)s)
-            )) DESC, id DESC
-            LIMIT %(limit)s
-        """, {"q": q, "project": project, "limit": limit})
-        clones = projects() if rows else {}
-        tasks = [_task(row) for row in rows]
-        for task in tasks:
-            task["repos"] = [r for r, (p, _) in clones.items() if p == task["project"]]
-        return {"tasks": tasks, "limit": limit}
+            SELECT {_FIELDS}, n.total, page.origin FROM (SELECT count(*) AS total FROM matched) n
+            LEFT JOIN (
+                SELECT * FROM matched ORDER BY exact DESC, id DESC NULLS LAST, filename DESC, project, key
+                LIMIT %(limit)s OFFSET %(offset)s
+            ) page ON TRUE ORDER BY page.exact DESC, page.id DESC NULLS LAST, page.filename DESC, project, key
+        """, {"q": q, "project": project, "limit": limit, "offset": offset,
+              "with_brief": with_brief, "available": sorted(available), "extras": Jsonb(extras),
+              "all_repos": repo is None, "boards": sorted(scope.projects) if scope else [],
+              "codes": sorted(scope.task_keys) if scope else []})
+        tasks = []
+        for row in rows:
+            if row[0] is None:
+                continue
+            task = _task(row)
+            tasks.append(task)
+            if row[7] == "brief":
+                task.update(origin="brief", has_brief=True,
+                            repos=sorted(briefs.additional[task["project"], task["key"]]))
+                continue
+            task["repos"] = sorted(r for r, entry in records.items()
+                                   if task["project"] in entry.projects or task["key"] in entry.task_keys)
+            applicable = [repo] if repo is not None else task["repos"]
+            if any(task["key"] in files.get(r, ()) for r in applicable):
+                task["has_brief"] = True
+            elif applicable and all(r in files and records[r].clone.project == task["project"]
+                                    for r in applicable):
+                task["has_brief"] = False
+            else:
+                task["has_brief"] = None
+        total = rows[0][6] if rows else 0
+        return {"tasks": tasks, "limit": limit, "offset": offset, "total": total,
+                "has_more": offset + len(tasks) < total}
 
     def detail(key: str, project: str, repo: str | None,
                citation: int | None = None, version: str | None = None) -> dict:
-        task = read_task(history, key, project)
-        clones = {r: path for r, (p, path) in projects().items() if p == project}
+        locations = None
+        try:
+            task = read_task(history, key, project)
+        except HTTPException as exc:
+            if exc.status_code != 404 or not project or not re.fullmatch(
+                re.escape(project) + r"-[0-9]+", key, re.IGNORECASE
+            ):
+                raise
+            records, briefs = sources(include_files=True)
+            match = next(((k, by_repo) for (p, k), by_repo in briefs.additional.items()
+                          if p == project and k.lower() == key.lower()), None)
+            if not match:
+                raise
+            key, locations = match
+            task = {"key": key, "project": project, "title": f"Бриф {key}", "aliases": [],
+                    "url": None, "status": None, "description": "", "origin": "brief"}
+            clones = {r: records[r] for r in locations}
+        else:
+            records, _ = sources()
+            clones = {r: entry for r, entry in records.items()
+                      if project in entry.projects or task["key"] in entry.task_keys}
+        if repo is not None:
+            repo = repo.strip().lower()
         if repo is not None and repo not in clones:
             raise HTTPException(404, "Репозиторий не зарегистрирован для проекта задачи.")
         if repo is None:
@@ -139,13 +272,25 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
                 repo = next(iter(clones))
         if repo is not None:
             # Перед чтением файлов заново проверяем реальный клон и проект.
-            clone = _clone(repo, clones[repo], settings)
-            if not clone or clone.project != project:
-                raise HTTPException(404, "Клон репозитория перестал быть доступен для проекта.")
-            keys = _brief_keys(history, task["key"], project)
-            brief = read_brief(clone, keys, citation, version)
-            if citation is not None:
-                return brief
+            path = clones[repo].clone_path
+            clone = _clone(repo, path, settings) if path else None
+            if clone and clone.project == project:
+                if locations is None:
+                    keys = _brief_keys(history, task["key"], project)
+                    brief = read_brief(clone, keys, citation, version)
+                else:
+                    brief = read_brief(clone, [key], citation, version, filenames=locations[repo])
+                    if citation is None and brief.get("text"):
+                        from reviewer.metrics.brief_quality.briefs import _fenced_lines
+                        task["title"] = next((line[2:].strip() for line, fenced in _fenced_lines(brief["text"])
+                                              if not fenced and line.startswith("# ") and line[2:].strip()),
+                                             task["title"])
+                if citation is not None:
+                    return brief
+            elif citation is not None:
+                raise HTTPException(404, "Для чтения кода недоступен клон проекта.")
+            else:
+                brief = empty_brief("unavailable", "Для чтения брифа нужен доступ к клону проекта.")
         elif citation is not None:
             raise HTTPException(409, "Для чтения кода выберите репозиторий задачи.")
         elif clones:

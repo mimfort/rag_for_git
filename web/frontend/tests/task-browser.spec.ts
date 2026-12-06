@@ -12,6 +12,7 @@ const citation = {
 
 test('Поиск, координаты, возврат к файлу и смена версии брифа', async ({ page }) => {
   let version = 'b'.repeat(64)
+  await page.route('**/api/tasks/repositories', route => route.fulfill({ json: { repositories: [] } }))
   await page.route('**/api/tasks?**', route => route.fulfill({ json: { tasks: [task], limit: 30 } }))
   await page.route('**/api/tasks/ID-12?**', route => route.fulfill({ json: {
     task, repo, repos: [repo], brief: {
