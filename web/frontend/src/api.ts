@@ -1,13 +1,5 @@
 // ─── Типы ─────────────────────────────────────────────────────────────────────
 
-export interface UsageStage {
-  calls: number
-  input_tokens: number
-  output_tokens: number
-  cache_read_tokens: number
-  cost: number
-}
-
 export interface Run {
   id: number
   created_at: string
@@ -30,8 +22,8 @@ export interface Run {
   verify_rejected: number
   comments_inline: number
   comments_summary: number
-  usage: Record<string, UsageStage>
-  total_cost: number
+  usage: Record<string, unknown> | null
+  total_cost: number | null
   error_text: string | null
 }
 
@@ -61,7 +53,7 @@ export interface RunsResponse {
 
 export interface CostPoint {
   date: string
-  cost: number
+  cost: number | null
 }
 
 export interface RunsPoint {
@@ -81,10 +73,15 @@ export interface SeverityPoint {
 
 export interface Stats {
   total_runs: number
-  total_cost: number
-  avg_cost_per_run: number
+  total_cost: number | null
+  avg_cost_per_run: number | null
+  cost_known_runs: number
+  first_run: string | null
+  last_run: string | null
+  total_analyzed: number
+  total_rejected: number
   total_findings: number
-  verify_reject_rate: number
+  verify_reject_rate: number | null
   cost_over_time: CostPoint[]
   runs_over_time: RunsPoint[]
   findings_by_category: CategoryPoint[]
@@ -120,7 +117,7 @@ export async function fetchRun(id: number): Promise<RunDetail> {
   return apiFetch<RunDetail>(`/api/runs/${id}`)
 }
 
-export async function fetchStats(days: number): Promise<Stats> {
+export async function fetchStats(days: number | 'all'): Promise<Stats> {
   return apiFetch<Stats>(`/api/stats?days=${days}`)
 }
 
@@ -164,6 +161,7 @@ export async function getTrace(id: number): Promise<TraceResponse> {
 // ─── Качество брифа solve-task (PRI-249) ──────────────────────────────────────
 
 export interface QualityPoint {
+  repo: string
   date: string
   task_key: string
   prs: number[]
@@ -188,6 +186,7 @@ export interface MissPoint {
 }
 
 export interface Quality {
+  measurement_rows: number
   trend: QualityPoint[]
   aggregate: QualityAggregate
   bulk: { n_measured: number; core_recall_median: number | null }
@@ -196,6 +195,6 @@ export interface Quality {
   no_measurement_by_status: Record<string, number>
 }
 
-export async function fetchQuality(days: number): Promise<Quality> {
+export async function fetchQuality(days: number | 'all'): Promise<Quality> {
   return apiFetch<Quality>(`/api/quality?days=${days}`)
 }

@@ -580,13 +580,32 @@ def test_publish_review_links_task_when_task_key(
 
     svc.publish_review("o/r", 7, "summary", dry_run=False, task_key="ID-1")
 
-    components.task_service.link_review.assert_called_once()
-    args = components.task_service.link_review.call_args.args
-    assert args[0] == "ID-1"                       # canonical task key
-    pr_ref = args[1]
+    components.task_service.link_review_tasks.assert_called_once()
+    args = components.task_service.link_review_tasks.call_args.args
+    assert args[0] is None                         # resolve explicit key globally
+    assert args[1].codes == {"ID-1": {"review_task_key"}}
+    pr_ref = args[1].pr
     assert pr_ref.repo == "o/r" and pr_ref.number == 7 and pr_ref.sha == "head456"
     assert pr_ref.url == "https://github.com/o/r/pull/7"
     assert args[2] == ["a.py#foo"]                 # changed_node_ids from session
+
+
+@patch("reviewer.services.review_service.chunk_python", side_effect=_fake_chunk)
+@patch("reviewer.services.review_service.build_overlay")
+def test_publish_links_all_named_board_tasks_even_without_explicit_key(_overlay, _chunk):
+    components = _components()
+    vcs = _fake_vcs()
+    vcs.get_pull_request.return_value.body = "## Changes\n- PRI-1. UI\n- PRI-2. API"
+    vcs.get_pull_request.return_value.url = "https://gitlab.example/o/r/-/merge_requests/7"
+    svc = MCPReviewService(_settings(), components, vcs_factory=lambda o, r: vcs)
+    svc.prepare_review("o/r", 7)
+    svc._sessions["o/r", 7].prepared.task_board = {"project": "PRI"}
+
+    svc.publish_review("o/r", 7, "summary", dry_run=False)
+    project, pull, touched = components.task_service.link_review_tasks.call_args.args
+    assert project == "PRI" and touched == ["a.py#foo"]
+    assert pull.codes == {"PRI-1": {"pr_body"}, "PRI-2": {"pr_body"}}
+    assert pull.pr.url == vcs.get_pull_request.return_value.url
 
 
 @patch("reviewer.services.review_service.chunk_python", side_effect=_fake_chunk)
@@ -602,7 +621,7 @@ def test_publish_review_no_link_on_dry_run(
     svc = MCPReviewService(settings, components, vcs_factory=lambda o, r: vcs)
     svc.prepare_review("o/r", 7)
     svc.publish_review("o/r", 7, "summary", dry_run=True, task_key="ID-1")
-    components.task_service.link_review.assert_not_called()
+    components.task_service.link_review_tasks.assert_not_called()
 
 
 @patch("reviewer.services.review_service.chunk_python", side_effect=_fake_chunk)
@@ -618,7 +637,7 @@ def test_publish_review_no_link_without_task_key(
     svc = MCPReviewService(settings, components, vcs_factory=lambda o, r: vcs)
     svc.prepare_review("o/r", 7)
     svc.publish_review("o/r", 7, "summary", dry_run=False)
-    components.task_service.link_review.assert_not_called()
+    components.task_service.link_review_tasks.assert_not_called()
 
 
 def test_get_task_delegates_to_task_service():

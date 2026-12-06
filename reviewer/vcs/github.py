@@ -74,6 +74,7 @@ class GitHubProvider:
             body=d.get("body") or "",
             draft=bool(d.get("draft", False)),
             head_ref=d.get("head", {}).get("ref"),
+            url=d.get("html_url") or "",
         )
 
     def update_pull_request_body(self, number: int, body: str) -> None:

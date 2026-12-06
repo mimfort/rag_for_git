@@ -107,6 +107,55 @@ class TaskGraph:
             rows=rows)
         return len(pairs)
 
+    def fill_pr_metadata(self, refs: list[tuple[PRRef, str]]) -> None:
+        """Enrich existing PR nodes identified by board links without adding task edges."""
+        rows = [{"id": ref.id, "repo": ref.repo, "number": ref.number, "url": ref.url,
+                 "sha": ref.sha, "title": title} for ref, title in refs]
+        if rows:
+            self._driver.execute_query(
+                "UNWIND $rows AS row MATCH (p:PR {id:row.id}) "
+                "WHERE p.repo=row.repo AND p.number=row.number "
+                "AND (coalesce(p.url, '')='' OR toLower(p.url)=toLower(row.url)) "
+                "SET p.title=CASE WHEN coalesce(p.title, '')='' THEN row.title ELSE p.title END, "
+                "p.sha=CASE WHEN coalesce(p.sha, '')='' THEN row.sha ELSE p.sha END, p.url=row.url",
+                rows=rows,
+            )
+
+    def link_confirmed_prs(self, rows: list[dict], touched: list[str], *, latest: bool) -> int:
+        """Atomically link canonical project tasks and retain their PR evidence."""
+        if not rows:
+            return 0
+
+        def check_count(result):
+            count = result.single(strict=True)["linked"]
+            if count != len(rows):
+                # Result transformers run inside the driver's managed transaction.
+                raise ValueError("A canonical task belongs to another Neo4j project.")
+            return count
+
+        return self._driver.execute_query(
+            "UNWIND $rows AS row "
+            "MERGE (t:Task {key: row.key}) "
+            "WITH t, row WHERE coalesce(t.project, '') IN ['', row.project] "
+            "SET t.project=row.project, "
+            "t.codes=reduce(acc=coalesce(t.codes, []), code IN row.codes | "
+            "CASE WHEN code IN acc THEN acc ELSE acc + code END), "
+            "t.title=CASE WHEN coalesce(t.title, '')='' THEN row.task_title ELSE t.title END "
+            "MERGE (p:PR {id: row.pid}) "
+            "SET p.repo=row.repo, p.number=row.number, p.url=row.url, "
+            "p.title=CASE WHEN row.title <> '' AND ($latest OR coalesce(p.title,'')='') "
+            "THEN row.title ELSE p.title END, "
+            "p.sha=CASE WHEN row.sha <> '' AND ($latest OR coalesce(p.sha,'')='') "
+            "THEN row.sha ELSE p.sha END "
+            "MERGE (t)-[r:IMPLEMENTED_BY]->(p) "
+            "SET r.evidence=reduce(acc=coalesce(r.evidence, []), proof IN row.evidence | "
+            "CASE WHEN proof IN acc THEN acc ELSE acc + proof END) "
+            "FOREACH (nid IN $touched | "
+            "MERGE (s:Symbol {repo:row.repo, branch:'', id:nid}) MERGE (p)-[:TOUCHES]->(s)) "
+            "RETURN count(*) AS linked",
+            rows=rows, touched=touched, latest=latest, result_transformer_=check_count,
+        )
+
     def link_pr(self, task_key: str, pr: PRRef, touched_node_ids: list[str]) -> None:
         """(:Task)-[:IMPLEMENTED_BY]->(:PR)-[:TOUCHES]->(:Symbol). Symbol скоупится по pr.repo.
 
@@ -138,7 +187,7 @@ class TaskGraph:
         и задачи чужих проектов отсекаются — PRI-170, критерий 3).
         """
         records, _, _ = self._driver.execute_query(
-            "MATCH (t:Task) WHERE $k IN t.codes "
+            "MATCH (t:Task) WHERE $k IN t.codes AND ($project = '' OR t.project = $project) "
             "RETURN t.key AS key, t.title AS title, t.status AS status, t.url AS url, "
             "[ (t)-[:IMPLEMENTED_BY]->(p:PR) | "
             "  {id: p.id, url: p.url, sha: p.sha, "
@@ -164,6 +213,54 @@ class TaskGraph:
             linked.append(n)
         return {"key": r["key"], "title": r["title"], "status": r["status"],
                 "url": r["url"], "prs": r["prs"], "linked": linked}
+
+    def similarity_state(self, project: str) -> dict:
+        records, _, _ = self._driver.execute_query(
+            "MATCH (s:TaskSimilaritySnapshot {project:$project}) "
+            "OPTIONAL MATCH (:Task {project:$project})-[r:SIMILAR_TO {method:'rrf'}]->(n:Task) "
+            "WITH s,count(CASE WHEN n.project=$project THEN r END) AS valid, "
+            "count(CASE WHEN coalesce(n.project,'')<>$project THEN r END) AS wrong_outgoing "
+            "OPTIONAL MATCH (m:Task)-[i:SIMILAR_TO {method:'rrf'}]->(:Task {project:$project}) "
+            "WHERE coalesce(m.project,'')<>$project "
+            "WITH s,valid,wrong_outgoing,count(i) AS wrong_incoming "
+            "RETURN s.signature AS signature,s.edges AS edges,valid AS actual_edges, "
+            "wrong_outgoing + wrong_incoming AS foreign_edges",
+            project=project, routing_="r",
+        )
+        return records[0].data() if records else {}
+
+    def replace_similar_tasks(self, project: str, edges: list[dict], signature: str,
+                              min_score: float, version: str) -> None:
+        """Replace one project's ranked edges and checkpoint together, or roll back both."""
+        def replace(tx):
+            tx.run(
+                "MATCH (:Task {project:$project})-[r:SIMILAR_TO {method:'rrf'}]->() DELETE r",
+                project=project,
+            ).consume()
+            # A board move also leaves incoming recommendations from the former project.
+            tx.run(
+                "MATCH (old:Task)-[r:SIMILAR_TO {method:'rrf'}]->(:Task {project:$project}) "
+                "WHERE coalesce(old.project,'')<>$project DELETE r", project=project,
+            ).consume()
+            record = tx.run(
+                "UNWIND $edges AS e "
+                "MATCH (a:Task {key:e.source, project:$project}), "
+                "(b:Task {key:e.target, project:$project}) "
+                "MERGE (a)-[r:SIMILAR_TO {method:'rrf'}]->(b) "
+                "SET r.rank=e.rank,r.score=e.score RETURN count(r) AS written",
+                edges=edges, project=project,
+            ).single(strict=True)
+            if record["written"] != len(edges):
+                raise ValueError("Scoped task nodes missing from the task graph.")
+            tx.run(
+                "MERGE (s:TaskSimilaritySnapshot {project:$project}) "
+                "SET s.signature=$signature,s.edges=$edges,s.min_score=$min_score,s.version=$version",
+                project=project, signature=signature, edges=len(edges), min_score=min_score,
+                version=version,
+            ).consume()
+
+        with self._driver.session() as session:
+            session.execute_write(replace)
 
     def keys_with_prs(self, project: str = "") -> set[str]:
         """Ключи :Task с ребром IMPLEMENTED_BY; при project — только этого проекта."""

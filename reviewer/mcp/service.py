@@ -67,6 +67,7 @@ from reviewer.tasks.boards.errors import (
 from reviewer.tasks.boards.registry import BoardProviderRegistry, default_board_registry
 from reviewer.tasks.boards.runtime import resolved_provider
 from reviewer.tasks.graph import PRRef
+from reviewer.tasks.pr_evidence import PullEvidence, task_evidence
 from reviewer.tasks.subtasks import (
     ConfirmedSubtaskIdentityError,
     SubtaskBatchResult,
@@ -81,6 +82,7 @@ from reviewer.tools.code_tools import ToolContext, make_tools
 from reviewer.tools.graph_format import format_neighbors
 from reviewer.vcs.base import ChangedFile, Finding, VCSProvider
 from reviewer.vcs.diff import commentable_lines
+from reviewer.vcs.gitlab import GitLabProvider
 
 if TYPE_CHECKING:
     from reviewer.config.layers import ResolutionMeta
@@ -3388,18 +3390,19 @@ class MCPReviewService:
                 log.error("Не удалось опубликовать ревью", exc_info=True)
                 error = f"{type(e).__name__}: {e}"
 
-        # 5b) Авто-линковка PR↔задача↔код в граф задач (реальная публикация).
-        # Граф недоступен / сбой — fail-soft внутри link_review, ревью не падает.
-        if not dry_run and posted and task_key:
-            pr_ref = PRRef(
-                repo=repo,
-                number=pr,
-                url=f"https://github.com/{repo}/pull/{pr}",
-                sha=p.prq.head_sha,
-            )
-            self.components.task_service.link_review(
-                task_key, pr_ref, p.changed_node_ids,
-            )
+        # Resolve all explicitly named tasks against this repository's board.
+        project = (p.task_board or {}).get("project")
+        if posted and (project or task_key):
+            codes = task_evidence(p.prq.title, p.prq.body, p.prq.head_ref or "", task_key or "")
+            if codes:
+                url = p.prq.url
+                if not url:  # Sessions saved before PullRequest included the public URL.
+                    url = (p.vcs.pull_request_url(pr) if isinstance(p.vcs, GitLabProvider)
+                           else f"https://github.com/{repo}/pull/{pr}")
+                ref = PRRef(repo=repo, number=pr, url=url, sha=p.prq.head_sha)
+                self.components.task_service.link_review_tasks(
+                    project, PullEvidence(ref, p.prq.title, codes), p.changed_node_ids,
+                )
 
         # 6) История (fail-soft) и очистка overlay/сессии (ВСЕГДА).
         dropped_by_gate = len(parsed) - len(kept)

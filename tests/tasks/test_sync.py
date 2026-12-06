@@ -60,6 +60,9 @@ class FakeProvider:
 
 
 class FakeTaskService:
+    def refresh_similar_tasks(self, project, active_keys):
+        return [{"project": project, "status": "unchanged", "edges": 0}]
+
     def __init__(self):
         self.indexed = []
         self.purged_with = None
@@ -957,7 +960,7 @@ def test_force_renormalize_reindexes_tasks_below_watermark():
         def normalize_meta(self, raw):
             return {"key": raw.key}
 
-    class _Tasks:
+    class _Tasks(FakeTaskService):
         def __init__(self):
             self.indexed = []
             self.meta = []
@@ -1085,3 +1088,18 @@ def test_sync_embedder_flag_false_without_embedder_failure():
 
     assert summary["embedder_failed"] is False
     assert summary["by_board"][0]["embedder_failed"] is False
+
+
+def test_similarity_runs_after_complete_scope_including_partial_embedding_failures():
+    from unittest.mock import Mock
+
+    tasks = FakeTaskService()
+    tasks.index_batch = lambda rows: [{"embedded": False, "warnings": ["embedder down"],
+                                      "failure": "embedder", "retry_required": True} for _ in rows]
+    tasks.refresh_similar_tasks = Mock(return_value=[{"project": "APP", "status": "updated"}])
+    sync = SyncService([FakeProvider([_raw("ID-1", 10)], "yougile")], tasks, FakeMeta())
+    assert sync.run(board="APP", board_type="yougile")["similarity"][0]["status"] == "updated"
+    tasks.refresh_similar_tasks.assert_called_once_with("APP", ["ID-1"])
+    assert sync.run(board_type="yougile")["similarity"][0]["status"] == "skipped"
+    assert sync.run(board="APP", limit=1)["similarity"][0]["status"] == "skipped"
+    tasks.refresh_similar_tasks.assert_called_once()

@@ -529,3 +529,17 @@ def test_auth_enabled_applies_to_all_endpoints(client_with_auth):
 
         resp_auth = client_with_auth.get(endpoint, auth=("admin", "secret"))
         assert resp_auth.status_code == 200, f"{endpoint} должен быть доступен с auth"
+
+
+def test_analytics_all_time_passes_unbounded_window():
+    from unittest.mock import patch
+
+    client = TestClient(FastAPI())
+    history = FakeHistory()
+    client.app.include_router(make_router(history, Settings()))
+    with patch.object(history, "stats", wraps=history.stats) as stats:
+        assert client.get("/api/stats?days=all").status_code == 200
+        stats.assert_called_once_with(days=None)
+    with patch.object(history, "brief_quality_trend", wraps=history.brief_quality_trend) as quality:
+        assert client.get("/api/quality?days=all&repo=o/r").status_code == 200
+        quality.assert_called_once_with(days=None, repo="o/r")

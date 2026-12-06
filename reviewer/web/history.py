@@ -110,6 +110,10 @@ class ReviewHistory:
                     self._pool.open()
         return self._pool
 
+    def connection(self):
+        """Соединение из общего пула для чтения уже существующих таблиц индекса."""
+        return self._ensure_pool().connection()
+
     def _connect(self):
         """Вернуть соединение из пула, гарантировав наличие/актуальность схемы.
 
@@ -419,104 +423,45 @@ class ReviewHistory:
             )
             return None
 
-    def stats(self, days: int = 30) -> dict:
-        """Агрегированная статистика за последние ``days`` дней.
-
-        Возвращает::
-
-            {
-                "total_runs": int,
-                "total_cost": float,
-                "avg_cost_per_run": float,
-                "total_findings": int,
-                "verify_reject_rate": float,      # 0..1
-                "cost_over_time": [{"date": "YYYY-MM-DD", "cost": float}, ...],
-                "runs_over_time": [{"date": "YYYY-MM-DD", "count": int}, ...],
-                "findings_by_category": [{"category": str, "count": int}, ...],
-                "findings_by_severity": [{"severity": str, "count": int}, ...],
-            }
-        """
+    def stats(self, days: int | None = 30) -> dict:
+        """Счётчики прогонов и отдельно записанные находки; days=None — вся история."""
+        params = {"days": days}
+        window = "(%(days)s::int IS NULL OR r.created_at >= now() - %(days)s * INTERVAL '1 day')"
         with self._connect() as conn:
-            # Суммарные показатели
-            agg = conn.execute("""
-                SELECT
-                    COUNT(*)                                                    AS total_runs,
-                    COALESCE(SUM(total_cost), 0)                               AS total_cost,
-                    COALESCE(AVG(total_cost), 0)                               AS avg_cost_per_run,
-                    COALESCE(SUM(findings_kept), 0)                            AS total_findings,
-                    COALESCE(SUM(findings_analyzed), 0)                        AS total_analyzed,
-                    COALESCE(SUM(verify_rejected), 0)                          AS total_rejected
-                FROM review_runs
-                WHERE created_at >= now() - %(days)s * INTERVAL '1 day'
-            """, {"days": days}).fetchone()
+            agg = conn.execute(f"""
+                SELECT count(*), sum(r.total_cost), avg(r.total_cost), count(r.total_cost),
+                       sum(r.findings_kept), sum(r.findings_analyzed), sum(r.verify_rejected),
+                       min(r.created_at), max(r.created_at)
+                FROM review_runs r WHERE {window}
+            """, params).fetchone()
+            daily = conn.execute(f"""
+                SELECT (r.created_at AT TIME ZONE 'UTC')::date AS day, count(*), sum(r.total_cost)
+                FROM review_runs r WHERE {window} GROUP BY day ORDER BY day
+            """, params).fetchall()
+            # Два независимых разреза за одно чтение таблицы находок.
+            findings = conn.execute(f"""
+                SELECT grouping(f.severity), f.category, f.severity, count(*) AS n
+                FROM review_findings f JOIN review_runs r ON r.id = f.run_id
+                WHERE {window}
+                GROUP BY GROUPING SETS ((f.category), (f.severity))
+                ORDER BY n DESC, f.category, f.severity
+            """, params).fetchall()
 
-            total_runs, total_cost, avg_cost, total_findings, total_analyzed, total_rejected = agg
-            total_runs = int(total_runs or 0)
-            total_cost = float(total_cost or 0)
-            avg_cost = float(avg_cost or 0)
-            total_findings = int(total_findings or 0)
-            total_analyzed = int(total_analyzed or 0)
-            total_rejected = int(total_rejected or 0)
-            verify_reject_rate = (
-                round(total_rejected / total_analyzed, 4) if total_analyzed > 0 else 0.0
-            )
-
-            # Стоимость по дням
-            cost_rows = conn.execute("""
-                SELECT
-                    DATE(created_at AT TIME ZONE 'UTC') AS day,
-                    COALESCE(SUM(total_cost), 0)         AS cost
-                FROM review_runs
-                WHERE created_at >= now() - %(days)s * INTERVAL '1 day'
-                GROUP BY day ORDER BY day
-            """, {"days": days}).fetchall()
-
-            # Прогоны по дням
-            runs_rows = conn.execute("""
-                SELECT
-                    DATE(created_at AT TIME ZONE 'UTC') AS day,
-                    COUNT(*)                             AS cnt
-                FROM review_runs
-                WHERE created_at >= now() - %(days)s * INTERVAL '1 day'
-                GROUP BY day ORDER BY day
-            """, {"days": days}).fetchall()
-
-            # Находки по категориям
-            cat_rows = conn.execute("""
-                SELECT f.category, COUNT(*) AS cnt
-                FROM review_findings f
-                JOIN review_runs r ON r.id = f.run_id
-                WHERE r.created_at >= now() - %(days)s * INTERVAL '1 day'
-                GROUP BY f.category ORDER BY cnt DESC
-            """, {"days": days}).fetchall()
-
-            # Находки по severity
-            sev_rows = conn.execute("""
-                SELECT f.severity, COUNT(*) AS cnt
-                FROM review_findings f
-                JOIN review_runs r ON r.id = f.run_id
-                WHERE r.created_at >= now() - %(days)s * INTERVAL '1 day'
-                GROUP BY f.severity ORDER BY cnt DESC
-            """, {"days": days}).fetchall()
-
+        runs, cost, avg_cost, known_cost, kept, analyzed, rejected, first, last = agg
         return {
-            "total_runs": total_runs,
-            "total_cost": round(total_cost, 6),
-            "avg_cost_per_run": round(avg_cost, 6),
-            "total_findings": total_findings,
-            "verify_reject_rate": verify_reject_rate,
-            "cost_over_time": [
-                {"date": str(r[0]), "cost": float(r[1] or 0)} for r in cost_rows
-            ],
-            "runs_over_time": [
-                {"date": str(r[0]), "count": int(r[1] or 0)} for r in runs_rows
-            ],
-            "findings_by_category": [
-                {"category": r[0], "count": int(r[1] or 0)} for r in cat_rows
-            ],
-            "findings_by_severity": [
-                {"severity": r[0], "count": int(r[1] or 0)} for r in sev_rows
-            ],
+            "total_runs": runs, "cost_known_runs": known_cost,
+            "total_cost": round(float(cost), 6) if cost is not None else None,
+            "avg_cost_per_run": round(float(avg_cost), 6) if avg_cost is not None else None,
+            "total_findings": kept or 0, "total_analyzed": analyzed or 0, "total_rejected": rejected or 0,
+            "verify_reject_rate": round((rejected or 0) / analyzed, 4) if analyzed else None,
+            "first_run": first.isoformat() if first else None, "last_run": last.isoformat() if last else None,
+            "cost_over_time": [{"date": str(day), "cost": float(c) if c is not None else None}
+                               for day, _, c in daily],
+            "runs_over_time": [{"date": str(day), "count": n} for day, n, _ in daily],
+            "findings_by_category": [{"category": cat, "count": n}
+                                     for by_category, cat, _, n in findings if by_category],
+            "findings_by_severity": [{"severity": sev, "count": n}
+                                     for by_category, _, sev, n in findings if not by_category],
         }
 
     # ------------------------------------------------------------------
@@ -603,7 +548,7 @@ class ReviewHistory:
             log.warning("Не удалось записать качество брифа для прогона %s: %s", run_id, exc)
             return None
 
-    def brief_quality_trend(self, days: int = 90, repo: str | None = None) -> dict:
+    def brief_quality_trend(self, days: int | None = 90, repo: str | None = None) -> dict:
         """Динамика качества брифа за окно, агрегированная ПО ЗАДАЧЕ.
 
         Несколько PR одной задачи объединяются в одну точку (union множеств) —
@@ -621,56 +566,54 @@ class ReviewHistory:
             aggregate,
         )
 
-        empty = {
-            "trend": [],
-            "aggregate": {"n_measured": 0, "no_measurement": 0},
-            "bulk": {"n_measured": 0, "core_recall_median": None},
-            "misses": [],
-            "bulk_threshold": BULK_CORE_THRESHOLD,
-            "no_measurement_by_status": {},
-        }
         sql = """
-        SELECT created_at, task_key, pr_number, status,
+        SELECT repo, created_at, task_key, pr_number, status,
                predicted_paths, expected_core_paths, hit_core_paths, misses
         FROM brief_quality
-        WHERE created_at >= now() - %(days)s * INTERVAL '1 day'
+        WHERE (%(days)s::int IS NULL OR created_at >= now() - %(days)s * INTERVAL '1 day')
           AND (%(repo)s::text IS NULL OR repo = %(repo)s::text)
         ORDER BY created_at
         """
-        try:
-            with self._connect() as conn:
-                rows = conn.execute(sql, {"days": days, "repo": repo}).fetchall()
-        except Exception as exc:  # noqa: BLE001
-            log.warning("Не удалось получить динамику качества брифа: %s", exc)
-            return empty
+        with self._connect() as conn:
+            rows = conn.execute(sql, {"days": days, "repo": repo}).fetchall()
 
         by_task: dict = {}
         no_measurement: dict = {}
         misses_total: dict = {}
-        for created_at, task_key, pr_number, status, predicted, core, hits, misses in rows:
-            for category, count in (misses or {}).items():
-                misses_total[category] = misses_total.get(category, 0) + int(count)
-            if status != "measured" or not task_key:
-                key = status or "unknown"
-                no_measurement[key] = no_measurement.get(key, 0) + 1
+        for repository, created_at, task_key, pr_number, status, predicted, core, hits, misses in rows:
+            missed = _json_container(misses, dict) or {}
+            for category, count in missed.items():
+                if str(count).isdecimal():
+                    misses_total[category] = misses_total.get(category, 0) + int(count)
+            reason = None if status == "measured" else (status or "unknown")
+            if reason is None:
+                predicted, core, hits = (_json_container(value, list) for value in (predicted, core, hits))
+                if not task_key:
+                    reason = "no_task_key"
+                elif (not core or predicted is None or hits is None
+                      or any(not isinstance(path, str) for paths in (predicted, core, hits) for path in paths)):
+                    reason = "historical_paths_unavailable"
+            if reason is not None:
+                no_measurement[reason] = no_measurement.get(reason, 0) + 1
                 continue
             entry = by_task.setdefault(
-                task_key,
-                {"created_at": created_at, "prs": [], "predicted": set(), "core": set(), "hits": set()},
+                (repository, task_key),
+                {"created_at": created_at, "prs": set(), "predicted": set(), "core": set(), "hits": set()},
             )
             entry["created_at"] = max(entry["created_at"], created_at)
-            entry["prs"].append(int(pr_number))
+            entry["prs"].add(int(pr_number))
             entry["predicted"].update(predicted or [])
             entry["core"].update(core or [])
             entry["hits"].update(hits or [])
 
         trend: list = []
         quality_rows: list = []
-        for task_key, entry in by_task.items():
+        for (repository, task_key), entry in by_task.items():
             core_recall = len(entry["hits"]) / len(entry["core"]) if entry["core"] else None
             trend.append({
                 "date": entry["created_at"].isoformat(),
                 "task_key": task_key,
+                "repo": repository,
                 "prs": sorted(entry["prs"]),
                 "expected_core": len(entry["core"]),
                 "predicted": len(entry["predicted"]),
@@ -691,6 +634,7 @@ class ReviewHistory:
         trend.sort(key=lambda point: point["date"])
         agg = aggregate(quality_rows)
         return {
+            "measurement_rows": len(rows),
             "trend": trend,
             "aggregate": {
                 "n_measured": agg.n_measured,
@@ -744,6 +688,16 @@ class ReviewHistory:
 # ------------------------------------------------------------------
 # Вспомогательная функция
 # ------------------------------------------------------------------
+
+def _json_container(value, expected: type):
+    """Старые JSONB-строки могли содержать повторно сериализованный список или словарь."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, expected) else None
+
 
 def _row_to_dict(cols: list[str], row: tuple) -> dict:
     """Преобразовать кортеж строки БД в словарь с JSON-сериализуемыми типами.

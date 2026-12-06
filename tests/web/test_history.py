@@ -636,16 +636,11 @@ def test_record_brief_quality_sql_is_idempotent_and_nullable(monkeypatch):
     assert captured["params"]["run_id"] is None
 
 
-def test_brief_quality_trend_fail_soft_without_db():
-    """Недоступная БД отдаёт пустой, но валидный по форме ответ."""
-    from reviewer.web.history import ReviewHistory
-
+def test_brief_quality_read_failure_is_not_an_empty_report():
     history = ReviewHistory("postgresql://nobody@127.0.0.1:1/none")
     with patch.object(history, "_connect", side_effect=OSError("database unavailable")):
-        data = history.brief_quality_trend(days=30)
-    assert data["trend"] == []
-    assert data["aggregate"]["n_measured"] == 0
-    assert data["misses"] == []
+        with pytest.raises(OSError):
+            history.brief_quality_trend(days=None)
 
 
 def test_brief_quality_trend_unions_paths_not_averages_recall():
@@ -685,8 +680,8 @@ def test_brief_quality_trend_unions_paths_not_averages_recall():
 
         def execute(self, sql, params=None):
             rows = [
-                (now, "PRI-999", 1, "measured", ["a"], ["a", "b"], ["a"], None),
-                (now, "PRI-999", 2, "measured", ["b", "c"], ["b", "c"], ["b", "c"], None),
+                ("owner/repo", now, "PRI-999", 1, "measured", ["a"], ["a", "b"], ["a"], None),
+                ("owner/repo", now, "PRI-999", 2, "measured", ["b", "c"], ["b", "c"], ["b", "c"], None),
             ]
             return _Result(rows)
 
@@ -909,3 +904,25 @@ def test_merge_stage_costs_with_usage_weighs_and_unions_stages():
     assert by_stage["orchestrator"] == {
         "stage": "orchestrator", "steps": 0, "args_bytes": 0, "result_bytes": 0, "cost": 50.0,
     }
+
+def test_quality_partitions_repositories_and_reads_legacy_json():
+    from unittest.mock import MagicMock
+
+    history = ReviewHistory("mock")
+    conn = MagicMock()
+    now = datetime.now(timezone.utc)
+    conn.execute.return_value.fetchall.return_value = [
+        ("o/a", now, "TASK-2", 12, "measured", '["a"]', '["a"]', '["a"]', '{"test":1}'),
+        ("o/b", now, "TASK-2", 12, "measured", ["b"], ["c"], [], {}),
+        ("o/a", now, "TASK-1", 1, "measured", "bad JSON", [], None, []),
+        ("o/b", now, None, 2, "no_brief", [], [], [], {"test": "3", "bad": {}}),
+    ]
+    with patch.object(history, "_connect") as connect:
+        connect.return_value.__enter__.return_value = conn
+        result = history.brief_quality_trend(days=None)
+    assert result["measurement_rows"] == 4
+    assert {p["repo"]: p["core_recall"] for p in result["trend"]} == {"o/a": 1.0, "o/b": 0.0}
+    assert result["aggregate"]["core_recall_median"] == 0.5
+    assert result["no_measurement_by_status"] == {"historical_paths_unavailable": 1, "no_brief": 1}
+    assert result["misses"] == [{"category": "test", "count": 4}]
+    assert conn.execute.call_args.args[1] == {"days": None, "repo": None}

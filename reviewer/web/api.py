@@ -7,14 +7,19 @@ from __future__ import annotations
 import base64
 import hmac
 import logging
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import Field
 
 from reviewer.config.settings import Settings
 from reviewer.web.history import ReviewHistory
+from reviewer.web.task_browser import make_task_router
 
 log = logging.getLogger(__name__)
+
+AnalyticsPeriod = Annotated[int, Field(ge=1, le=365)] | Literal["all"]
 
 
 def make_router(history: ReviewHistory, settings: Settings | None = None) -> APIRouter:
@@ -134,11 +139,11 @@ def make_router(history: ReviewHistory, settings: Settings | None = None) -> API
 
     @router.get("/api/stats")
     def get_stats(
-        days: int = Query(default=30, ge=1, le=365, description="Период статистики в днях"),
+        days: AnalyticsPeriod = Query(default=30, description="1–365 дней или all за всю историю"),
     ) -> JSONResponse:
         """Агрегированная статистика за последние N дней."""
         try:
-            data = history.stats(days=days)
+            data = history.stats(days=None if days == "all" else days)
             return JSONResponse(data)
         except Exception as exc:
             log.error("Ошибка при получении статистики: %s", exc, exc_info=True)
@@ -146,7 +151,7 @@ def make_router(history: ReviewHistory, settings: Settings | None = None) -> API
 
     @router.get("/api/quality")
     def get_brief_quality(
-        days: int = Query(default=90, ge=1, le=365, description="Окно в днях"),
+        days: AnalyticsPeriod = Query(default=90, description="1–365 дней или all за всю историю"),
         repo: str | None = Query(default=None, description="Фильтр по репозиторию"),
     ) -> JSONResponse:
         """Динамика качества ретрива под бриф solve-task (PRI-249).
@@ -155,10 +160,11 @@ def make_router(history: ReviewHistory, settings: Settings | None = None) -> API
         методикой офлайн-харнесса, чей baseline служит точкой «до».
         """
         try:
-            data = history.brief_quality_trend(days=days, repo=repo)
+            data = history.brief_quality_trend(days=None if days == "all" else days, repo=repo)
             return JSONResponse(data)
         except Exception as exc:
             log.error("Ошибка при получении качества брифов: %s", exc, exc_info=True)
             raise HTTPException(status_code=500, detail="Внутренняя ошибка сервера") from exc
 
+    router.include_router(make_task_router(history, settings))
     return router

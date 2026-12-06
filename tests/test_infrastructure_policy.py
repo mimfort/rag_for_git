@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import textwrap
+import tomllib
 from types import MethodType
 
 import psycopg
@@ -396,9 +397,12 @@ def test_compose_web_service_is_opt_in_with_separate_runtime_ports() -> None:
     web = compose["services"]["web"]
 
     assert web["profiles"] == ["web"]
-    assert web["build"] == {"context": ".", "dockerfile": "web/Dockerfile"}
+    version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    assert web["image"] == f"ghcr.io/mimfort/rag_for_git/web:${{REVIEWER_VERSION:-{version}}}"
+    assert "build" not in web
     assert web["environment"] == {
         "PG_DSN": "postgresql://reviewer:reviewer@paradedb:5432/reviewer",
+        "NEO4J_URI": "bolt://neo4j:7687",
         "REVIEWER_WEB_HOST": "0.0.0.0",
         "REVIEWER_WEB_PORT": "${REVIEWER_WEB_PORT:-8000}",
         "WEB_ADMIN_USER": "${WEB_ADMIN_USER:-}",
@@ -407,7 +411,7 @@ def test_compose_web_service_is_opt_in_with_separate_runtime_ports() -> None:
     assert web["ports"] == [
         "127.0.0.1:${REVIEWER_WEB_PUBLISH_PORT:-8000}:${REVIEWER_WEB_PORT:-8000}"
     ]
-    assert web["depends_on"] == ["paradedb"]
+    assert web["depends_on"] == ["paradedb", "neo4j"]
 
 
 def test_compose_publishes_storage_ports_through_overridable_variables() -> None:

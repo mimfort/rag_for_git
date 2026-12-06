@@ -8,6 +8,8 @@ from reviewer.launcher.metadata import COMMAND_PRESENTATION, PARAMETER_PRESENTAT
 from reviewer.launcher.models import Effect, ParameterPresentation, ParamSection
 
 VISIBLE_COMMANDS = {
+    "sync-tasks",
+    "backfill-task-prs",
     "brief-provenance",
     "check",
     "config migrate",
@@ -27,6 +29,9 @@ VISIBLE_COMMANDS = {
     "status",
     "stop",
     "update",
+    "web install",
+    "web status",
+    "web stop",
 }
 
 

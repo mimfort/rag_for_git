@@ -268,15 +268,17 @@ def compare_citations(
     return results
 
 
-def revalidate(git: GitCheckout, text: str) -> dict:
-    markers = _markers(text)
+def read_provenance(text: str) -> tuple[dict, list[Anchor]]:
+    """Прочитать маркер и проверить его привязку к секциям без обращения к Git."""
+    markers = [line for line in text.splitlines()
+               if re.match(r"^\s*<!--\s*reviewer:brief-provenance\b", line)]
     if not markers:
-        return _unavailable("legacy_brief")
-    if len(markers) != 1 or not markers[0].endswith(_END):
-        return _unavailable("invalid_provenance")
+        raise ValueError("legacy_brief")
+    if len(markers) != 1 or not markers[0].startswith(_MARKER) or not markers[0].endswith(_END):
+        raise ValueError("invalid_provenance")
     try:
         metadata = json.loads(markers[0].removeprefix(_MARKER).removesuffix(_END))
-        repo = normalize_repo(metadata["repo"])
+        metadata["repo"] = normalize_repo(metadata["repo"])
         source = metadata["indexed_sha"]
         branch = metadata["branch"]
         blobs = metadata["blobs"]
@@ -284,11 +286,23 @@ def revalidate(git: GitCheckout, text: str) -> dict:
         anchors = _anchors(text)
         if (not isinstance(branch, str) or not branch or not _OID.fullmatch(source)
             or not all(_OID.fullmatch(blob) for blob in blobs.values())):
-            return _unavailable("invalid_provenance")
-    except (AttributeError, KeyError, TypeError, ValueError):
-        return _unavailable("invalid_provenance")
+            raise ValueError("invalid_provenance")
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError("invalid_provenance") from exc
     if _anchor_digest(anchors) != digest:
-        return _unavailable("provenance_mismatch")
+        raise ValueError("provenance_mismatch")
+    return metadata, anchors
+
+
+def revalidate(git: GitCheckout, text: str) -> dict:
+    try:
+        metadata, anchors = read_provenance(text)
+    except ValueError as exc:
+        return _unavailable(str(exc))
+    repo = metadata["repo"]
+    branch = metadata["branch"]
+    source = metadata["indexed_sha"]
+    blobs = metadata["blobs"]
     if (detected := git.detected_repo()) and detected != repo:
         return _unavailable("repository_mismatch")
     if git.commit(source) != source:

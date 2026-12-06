@@ -1,11 +1,9 @@
 # Многоступенчатая сборка веб-админки наблюдаемости.
 # Stage 1: node собирает React/Vite SPA в dist.
 # Stage 2: python-slim отдаёт собранный SPA + FastAPI JSON-API (uvicorn).
-# Образ лёгкий: web-приложению нужны только fastapi/uvicorn/psycopg/pydantic-settings
-# (тяжёлые зависимости агента — langchain/voyage/neo4j/tree-sitter — не импортируются).
 
 # --- Stage 1: сборка фронтенда ---
-FROM node:20-alpine AS frontend
+FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend
 WORKDIR /app/web/frontend
 COPY web/frontend/package.json web/frontend/package-lock.json ./
 RUN npm ci
@@ -15,13 +13,13 @@ RUN npm run build          # → /app/web/frontend/dist
 # --- Stage 2: бэкенд, раздающий SPA + API ---
 FROM python:3.12-slim AS backend
 WORKDIR /app
-# Только рантайм-зависимости веб-слоя (не весь reviewer)
+# Git читает файлы по сохранённым ревизиям подключённого клона.
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir \
     "fastapi>=0.115" "uvicorn[standard]>=0.30" "psycopg[binary]>=3.2" \
-    "psycopg-pool>=3.2" "pydantic-settings>=2.3"
-# Исходники reviewer (импортируются только reviewer.config + reviewer.web; остальное лежит без импорта)
+    "psycopg-pool>=3.2" "pydantic-settings>=2.3" "neo4j>=6.2,<7" "pyyaml>=6" "httpx>=0.27"
+
 COPY reviewer/ ./reviewer/
-# Собранный фронт из stage 1 — путь совпадает с _FRONTEND_DIST в reviewer/web/app.py
 COPY --from=frontend /app/web/frontend/dist ./web/frontend/dist
 ENV PYTHONPATH=/app
 # create_app(Settings()) читает PG_DSN, host и port приходят только из runtime.

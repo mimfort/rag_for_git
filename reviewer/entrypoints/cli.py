@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import json
 import logging
@@ -50,6 +50,7 @@ from reviewer.compose_lifecycle import (
     start_services,
     stop_services,
 )
+from reviewer.entrypoints.pr_backfill import backfill_task_prs
 from reviewer.gitutil import file_at_ref, list_python_files, repo_root, rev_parse, remote_url
 from reviewer.graph.backend import build_code_graph
 from reviewer.graph.metrics import (
@@ -135,6 +136,25 @@ def _substitution_note(path: str, repo: str) -> str:
 @click.group()
 @click.version_option(package_name="rag-reviewer", prog_name="reviewer")
 def cli() -> None: ...
+
+
+cli.add_command(backfill_task_prs)
+
+
+@cli.command("sync-tasks")
+@click.option("--repo", required=True, help="Репозиторий с настроенной доской, например owner/name.")
+@click.option("--branch", help="Отслеживаемая ветка с настройками доски. По умолчанию используется основная.")
+def sync_tasks(repo: str, branch: str | None) -> None:
+    """Синхронизировать задачи и пересчитать связи похожих карточек через RRF."""
+    from reviewer.mcp.service import MCPReviewService
+
+    settings = Settings()
+    with closing(build_components(settings)) as components:
+        result = MCPReviewService(settings, components).sync_board(repo=repo, branch=branch)
+    click.echo(json.dumps(result, ensure_ascii=False, indent=2))
+    incomplete = any(s.get("status") in {"unavailable", "skipped"} for s in result.get("similarity", []))
+    if result.get("status") == "error" or result.get("failed") or incomplete:
+        raise click.exceptions.Exit(1)
 
 
 @cli.group("config")
@@ -1448,11 +1468,53 @@ def gc() -> None:
     )
 
 
+@cli.group("web")
+def web_group() -> None:
+    """Управлять отдельным Docker-контейнером веб-панели."""
+
+
+@web_group.command("install")
+@click.option("--port", type=click.IntRange(1, 65535), help="Порт на 127.0.0.1. По умолчанию Docker выбирает свободный.")
+@click.option("--repo", "repo_paths", multiple=True, type=click.Path(path_type=Path, exists=True, file_okay=False),
+              help="Подключить индексированный локальный клон. Можно повторять.")
+def web_install(port: int | None, repo_paths: tuple[Path, ...]) -> None:
+    """Скачать версионный образ и запустить панель. Для смены порта: web stop --remove, затем web install."""
+    from reviewer import web_container
+
+    try:
+        click.echo(web_container.install(port, repo_paths))
+    except (web_container.WebContainerError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@web_group.command("status")
+def web_status() -> None:
+    """Показать состояние контейнера панели и адрес запущенной панели."""
+    from reviewer import web_container
+
+    try:
+        click.echo(web_container.status())
+    except web_container.WebContainerError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@web_group.command("stop")
+@click.option("--remove", is_flag=True, help="Удалить контейнер панели для смены порта, версии или клонов.")
+def web_stop(remove: bool) -> None:
+    """Остановить контейнер панели."""
+    from reviewer import web_container
+
+    try:
+        click.echo(web_container.stop(remove))
+    except web_container.WebContainerError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @cli.command()
 @click.option("--host", default=DEFAULT_HOST, show_default=True, help="Хост для uvicorn")
 @click.option("--port", default=DEFAULT_PORT, show_default=True, type=int, help="Порт для uvicorn")
 def serve(host: str, port: int) -> None:
-    """Запустить веб-админку наблюдаемости (FastAPI + uvicorn)."""
+    """Запустить веб-панель задач и истории ревью."""
     from reviewer.web.serve import run_server
 
     run_server(host, port)

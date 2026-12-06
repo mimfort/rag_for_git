@@ -441,3 +441,26 @@ def test_replace_links_is_authoritative_only_for_parent_outgoing_edges():
             lambda: task_graph.delete_tasks(keys),
             graph_store.close,
         )
+
+
+def test_null_and_zero_norm_vectors_never_supply_an_rrf_semantic_rank(store):
+    from reviewer.rrf import RRF_K
+
+    vec = _vec("example")
+    for key, project, embedding in [
+        ("VALID", "APP", vec), ("NULL", "APP", vec),
+        ("ZERO", "APP", [0.0] * 1024), ("FOREIGN", "OTHER", vec),
+    ]:
+        store.upsert_task(TaskRow(key=key, project=project, title="gallery", aliases=[],
+                                  description="", status=None, url=None, content_hash=key,
+                                  text="gallery", embedding=embedding))
+    with store._connect() as conn:
+        conn.execute("UPDATE tasks SET embedding=NULL WHERE key='NULL'")
+    single_channel = 1 / (RRF_K + 1)
+    scores = {hit.key: hit.score for hit in store.search("gallery", vec, project="APP")}
+    assert set(scores) == {"VALID", "NULL", "ZERO"}
+    assert scores["VALID"] >= .030
+    assert scores["NULL"] <= single_channel and scores["ZERO"] <= single_channel
+    assert all(hit.score <= single_channel for hit in store.search(
+        "gallery", [0.0] * 1024, project="APP"
+    ))

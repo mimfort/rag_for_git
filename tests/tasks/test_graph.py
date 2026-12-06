@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import pytest
 
 from reviewer.config.settings import Settings
@@ -228,3 +230,42 @@ def test_link_pr_scopes_touched_symbol_by_repo(task_graph, graph_store):
     task_graph.link_pr("ID-1", pr, ["m.py#foo"])
     assert graph_store.find_symbol("a/x", "foo") == ["m.py#foo"]
     assert graph_store.find_symbol("b/y", "foo") == []
+
+
+@pytest.mark.integration
+def test_similarity_snapshot_detects_recreated_nodes_and_cleans_both_sides_of_board_move(
+    task_graph, graph_store,
+):
+    prefix = uuid4().hex
+    original, destination = f"{prefix}-A", f"{prefix}-B"
+    x, y = f"{prefix}-1", f"{prefix}-2"
+    edges = [{"source": a, "target": b, "rank": 1, "score": .031} for a, b in [(x, y), (y, x)]]
+    try:
+        for key in (x, y):
+            task_graph.upsert_task(key, [], key, None, None, original)
+        task_graph.replace_similar_tasks(original, edges, "original", .030, "v")
+        task_graph.replace_similar_tasks(destination, [], "destination", .030, "v")
+        task_graph.delete_tasks([y])
+        task_graph.upsert_task(y, [], y, None, None, original)
+        assert task_graph.similarity_state(original) == {
+            "signature": "original", "edges": 2, "actual_edges": 0, "foreign_edges": 0,
+        }
+
+        task_graph.replace_similar_tasks(original, edges, "original", .030, "v")
+        assert task_graph.similarity_state(original)["actual_edges"] == 2
+        task_graph.upsert_links(x, [{"key": y, "type": "relates"}])
+        task_graph.upsert_task(y, [], y, None, None, destination)
+        assert task_graph.similarity_state(destination)["foreign_edges"] == 2
+        task_graph.replace_similar_tasks(destination, [], "destination", .030, "v")
+        assert task_graph.similarity_state(destination)["foreign_edges"] == 0
+        records, _, _ = graph_store.driver.execute_query(
+            "MATCH (:Task {key:$x})-[r]-(:Task {key:$y}) RETURN type(r) AS type",
+            x=x, y=y, routing_="r",
+        )
+        assert [r["type"] for r in records] == ["TASK_LINK"]
+    finally:
+        task_graph.delete_tasks([x, y])
+        graph_store.driver.execute_query(
+            "MATCH (s:TaskSimilaritySnapshot) WHERE s.project IN $projects DELETE s",
+            projects=[original, destination],
+        )

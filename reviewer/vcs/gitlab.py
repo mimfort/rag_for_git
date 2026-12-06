@@ -88,6 +88,7 @@ class GitLabProvider:
     ):
         self.owner, self.repo = owner, repo
         self._proj = quote(f"{owner}/{repo}", safe="")
+        self._web_base = base_url.rstrip("/")
         if client is None:
             transport = _RetryTransport(
                 httpx.HTTPTransport(),
@@ -111,6 +112,9 @@ class GitLabProvider:
     def _mr(self, number: int) -> str:
         return f"{self._base()}/merge_requests/{number}"
 
+    def pull_request_url(self, number: int) -> str:
+        return f"{self._web_base}/{self.owner}/{self.repo}/-/merge_requests/{number}"
+
     def get_pull_request(self, number: int) -> PullRequest:
         d = self._c.get(self._mr(number)).raise_for_status().json()
         refs = d.get("diff_refs") or {}
@@ -123,6 +127,7 @@ class GitLabProvider:
             body=d.get("description") or "",
             draft=bool(d.get("draft", d.get("work_in_progress", False))),
             head_ref=d.get("source_branch"),
+            url=d.get("web_url") or self.pull_request_url(number),
         )
 
     def update_pull_request_body(self, number: int, body: str) -> None:

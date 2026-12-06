@@ -41,7 +41,9 @@ indexes the board. Do not enumerate tasks in the client and do not send credenti
 5. Report the server-side summary in Russian, including `eligible`, `filtered_by_age`,
    `filtered_archived`, `age_unknown`, `archive_unknown`, `filter_applied`, `filter_fingerprint`,
    `filter_source`, `by_board`, `purge`, and `warnings`. Explain warnings and leave the local
-   repository unchanged.
+   repository unchanged. Include the server’s `similarity` result when present: the board,
+   refresh status, threshold and number of saved RRF links. A full sync maintains these links
+   automatically; the web panel reads them from Neo4j.
 
 `sync_board` is idempotent: rerunning is safe and inexpensive when the watermark is warm. It reads
 the board; it never writes back.

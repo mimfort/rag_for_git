@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { fetchRun, type RunDetail as RunDetailType, type Finding, type UsageStage } from '../api'
+import { fetchRun, type RunDetail as RunDetailType, type Finding } from '../api'
 import { fmtDatetime, fmtDuration, fmtUnits, shortSha } from '../utils'
 import TraceView from './TraceView'
 
@@ -45,67 +45,38 @@ const STAGE_LABELS: Record<string, string> = {
   synthesize: 'Синтез',
 }
 
-function UsageTable({ usage, totalCost }: { usage: Record<string, UsageStage>; totalCost: number }) {
-  const stages = Object.entries(usage)
-  if (stages.length === 0)
-    return <div style={{ padding: '14px 20px', fontSize: 13, color: 'var(--text-secondary)' }}>Нет данных</div>
+const legacyColumns = [
+  ['calls', 'Вызовов'], ['input_tokens', 'Вход'], ['output_tokens', 'Выход'],
+  ['cache_read_tokens', 'Чтение кэша'], ['cost', 'Расход, усл. ед.'],
+]
+const tokenColumns = [
+  ['fresh_in', 'Вход'], ['output', 'Выход'], ['cache_read', 'Чтение кэша'], ['cache_write', 'Запись кэша'],
+]
 
-  const totals = stages.reduce(
-    (acc, [, s]) => ({
-      calls:             acc.calls + s.calls,
-      input_tokens:      acc.input_tokens + s.input_tokens,
-      output_tokens:     acc.output_tokens + s.output_tokens,
-      cache_read_tokens: acc.cache_read_tokens + s.cache_read_tokens,
-    }),
-    { calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 },
-  )
+function isBucket(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
 
-  return (
-    <div style={{ overflowX: 'auto' }}>
-      <table>
-        <thead>
-          <tr>
-            <th>Этап</th>
-            <th>Вызовов</th>
-            <th>Вход (токенов)</th>
-            <th>Выход (токенов)</th>
-            <th>Кэш (токенов)</th>
-            <th>Стоимость</th>
-          </tr>
-        </thead>
-        <tbody>
-          {stages.map(([stage, s]) => (
-            <tr key={stage}>
-              <td className="td-mono" style={{ color: 'var(--text-primary)' }}>
-                {STAGE_LABELS[stage] ?? stage}
-              </td>
-              <td className="td-mono" style={{ color: 'var(--text-secondary)' }}>{s.calls}</td>
-              <td className="td-mono" style={{ color: 'var(--text-secondary)' }}>
-                {s.input_tokens.toLocaleString('ru-RU')}
-              </td>
-              <td className="td-mono" style={{ color: 'var(--text-secondary)' }}>
-                {s.output_tokens.toLocaleString('ru-RU')}
-              </td>
-              <td className="td-mono" style={{ color: 'var(--indigo)' }}>
-                {s.cache_read_tokens.toLocaleString('ru-RU')}
-              </td>
-              <td className="td-mono" style={{ color: 'var(--amber)' }}>
-                {fmtUnits(s.cost)}
-              </td>
-            </tr>
-          ))}
-          <tr className="usage-row-total">
-            <td className="td-mono">Итого</td>
-            <td className="td-mono">{totals.calls}</td>
-            <td className="td-mono">{totals.input_tokens.toLocaleString('ru-RU')}</td>
-            <td className="td-mono">{totals.output_tokens.toLocaleString('ru-RU')}</td>
-            <td className="td-mono">{totals.cache_read_tokens.toLocaleString('ru-RU')}</td>
-            <td className="td-mono">{fmtUnits(totalCost)}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  )
+function UsageTable({ usage, totalCost }: Pick<RunDetailType, 'usage'> & { totalCost: number | null }) {
+  const nested = isBucket(usage?.by_stage)
+  const columns = nested ? tokenColumns : legacyColumns
+  const buckets = nested ? usage?.by_stage : usage
+  const rows = Object.entries(isBucket(buckets) ? buckets : {}).flatMap(([stage, bucket]) => {
+    if (!isBucket(bucket) || !columns.some(([key]) => typeof bucket[key] === 'number')) return []
+    return [{ stage, cells: columns.map(([key]) => typeof bucket[key] === 'number' ? bucket[key] : null) }]
+  })
+  if (!rows.length) return <p className="usage-empty">Расход по этапам не записан.</p>
+  return <div style={{ overflowX: 'auto' }}><table>
+    <thead><tr><th>Этап</th>{columns.map(([key, title]) => <th key={key}>{title}</th>)}</tr></thead>
+    <tbody>{rows.map(({ stage, cells }) => <tr key={stage}><td>{STAGE_LABELS[stage] ?? stage}</td>
+      {cells.map((v, i) => <td className="td-mono" key={columns[i][0]}>{v?.toLocaleString('ru-RU') ?? '—'}</td>)}</tr>)}
+      <tr className="usage-row-total"><td>Итого</td>{columns.map(([key], i) => {
+        const values = rows.map(r => r.cells[i])
+        const total = key === 'cost' ? totalCost : values.every(v => v !== null) ? values.reduce((a,b) => a+b, 0) : null
+        return <td className="td-mono" key={key}>{total?.toLocaleString('ru-RU') ?? '—'}</td>
+      })}</tr>
+    </tbody>
+  </table></div>
 }
 
 // ─── Findings Table ──────────────────────────────────────────────────────────

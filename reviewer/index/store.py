@@ -12,6 +12,18 @@ from reviewer.rrf import RRF_K
 
 _BM25_STRIP = re.compile(r"[^\w\s]")
 
+def vector_to_list(value) -> list[float]:
+    """Привести вектор из БД к list[float] независимо от версии pgvector.
+
+    Зависимость pgvector-python допускает загрузчики с numpy-массивами
+    и объекты pgvector.Vector, предоставляющие to_list().
+    """
+    to_list = getattr(value, "to_list", None)
+    if to_list is not None:
+        return [float(x) for x in to_list()]
+    return [float(x) for x in value]
+
+
 def _bm25_query(text: str) -> str:
     cleaned = _BM25_STRIP.sub(" ", text).strip()
     return cleaned or "____nomatch____"
@@ -208,23 +220,9 @@ class ChunkStore:
             row = conn.execute(
                 "SELECT %s::vector", (Vector(self._PROBE_VECTOR),)
             ).fetchone()
-        got = self._vector_to_list(row[0])
+        got = vector_to_list(row[0])
         if got != self._PROBE_VECTOR:
             raise RuntimeError(f"вектор вернулся искажённым: {got!r}")
-
-    @staticmethod
-    def _vector_to_list(value) -> list[float]:
-        """Привести вектор из БД к list[float] независимо от версии pgvector.
-
-        `register_vector` отдаёт разные типы: до pgvector-python 0.4 — numpy-массив,
-        с 0.4 — `pgvector.vector.Vector` без `__iter__`. Зависимость закреплена
-        только снизу (`pgvector>=0.3.6`), поэтому обе формы достижимы в проде и
-        полагаться на итерируемость нельзя.
-        """
-        to_list = getattr(value, "to_list", None)
-        if to_list is not None:
-            return [float(x) for x in to_list()]
-        return [float(x) for x in value]
 
     def find_embeddings_by_hashes(self, repo: str, hashes: list[str]) -> dict[str, list[float]]:
         """Готовые векторы по content_hash из любого ref репо (cross-branch reuse).
@@ -241,7 +239,7 @@ class ChunkStore:
                 "ORDER BY content_hash",
                 (repo, list(hashes)),
             ).fetchall()
-        return {h: self._vector_to_list(v) for h, v in rows}
+        return {h: vector_to_list(v) for h, v in rows}
 
     def delete_ref(self, repo: str, ref: str) -> None:
         """Удалить все чанки указанного ref (например, эфемерный overlay pr:N после ревью)."""

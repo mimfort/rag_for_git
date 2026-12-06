@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import logging
 
+from reviewer.rrf import TASK_SIMILARITY_MIN_RRF
 from reviewer.storage_health import is_embedder_unavailable, is_storage_unavailable
 from reviewer.tasks.graph import PRRef
+from reviewer.tasks.pr_evidence import PullEvidence, plan_links
 from reviewer.tasks.pr_links import extract_pr_refs
 from reviewer.tasks.store import TaskRow, build_task_text, task_content_hash
 
@@ -52,12 +54,14 @@ class TaskService:
     """Оркестрация индексации и обхода графа задач."""
 
     def __init__(self, store, graph, embedder, *, max_chars: int = 8000,
-                 attachment_embed_chars: int = 8000) -> None:
+                 attachment_embed_chars: int = 8000,
+                 similarity_min_rrf: float = TASK_SIMILARITY_MIN_RRF) -> None:
         self._store = store
         self._graph = graph          # None, если Neo4j не подключён
         self._embedder = embedder
         self._max_chars = max_chars
         self._attachment_embed_chars = attachment_embed_chars
+        self._similarity_min_rrf = similarity_min_rrf
 
     def index_task(self, task: dict) -> dict:
         """Проиндексировать нормализованный TaskBrief: эмбеддинг (дедуп) + граф."""
@@ -384,6 +388,10 @@ class TaskService:
                     warnings.append(f"graph {m['key']}: {type(e).__name__}: {e}")
         return {"meta_refreshed": len(metas), "warnings": warnings}
 
+    def refresh_similar_tasks(self, project: str | None, active_keys: list[str]) -> list[dict]:
+        from reviewer.tasks.similarity import refresh_similar_tasks
+        return refresh_similar_tasks(self._store, self._graph, project, active_keys, self._similarity_min_rrf)
+
     def search_hits(self, query: str, top_k: int | None = None,
                     project: str | None = None, *, strict: bool = False) -> list | None:
         """Структурные хиты похожих задач (PRI-257).
@@ -501,6 +509,30 @@ class TaskService:
             "attachments": list(row.attachments or []),
             "links": list(row.links or []),
         }
+
+    def link_review_tasks(self, project: str | None, pull: PullEvidence, touched_node_ids: list[str]) -> None:
+        """Associate every confirmed, unambiguous PR task after successful posting."""
+        if not pull.codes or self._graph is None:
+            return
+        try:
+            if not project:
+                explicit = [code for code, proof in pull.codes.items() if "review_task_key" in proof]
+                if len(explicit) != 1:
+                    return
+                owner = self._store.unique_pr_task_identity(explicit[0])
+                if owner is None:
+                    return
+                project, task = owner
+                identities = [task]
+                pull = PullEvidence(pull.pr, pull.title, {explicit[0]: {"review_task_key"}})
+            else:
+                identities = self._store.pr_task_identities(project, set(pull.codes))
+            rows, skipped = plan_links(project, [pull], identities)
+            self._graph.link_confirmed_prs(rows, touched_node_ids, latest=True)
+            if skipped:
+                log.info("Unresolved task codes for %s: %d", pull.pr.id, len(skipped))
+        except Exception:
+            log.warning("Could not link tasks for %s", pull.pr.id, exc_info=True)
 
     def link_review(self, task_key: str, pr: PRRef, touched_node_ids: list[str]) -> None:
         """Авто-линковка PR↔задача↔код (fail-soft; no-op без графа/ключа)."""
