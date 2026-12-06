@@ -651,6 +651,10 @@ The server-side flow is **store-first**:
 2. Skills call `get_task(key, project=...)`; linked tasks/PRs/code come from task context tools.
 3. Client models never enumerate the provider directly and never send credentials.
 
+Run `reviewer sync-tasks --repo OWNER/REPO` to invoke the same board sync as the `sync_board` MCP tool and the `/rag-reviewer:sync-tasks` skill. A full sync refreshes semantic links between indexed tasks in the project. Lexical retrieval uses the source task’s title and vector retrieval uses its stored text embedding. RRF combines their ranks with a constant of 60.
+
+Each task can have up to three recommendations with an RRF score of at least 0.030. Set `TASK_SIMILARITY_MIN_RRF` to change the threshold. In the web panel, dotted lines show recommendations with their rank and score. Solid lines lead to confirmed PRs and their review runs. Open a PR to see other PRs connected through one shared task and the task that establishes each connection. A subsequent full sync refreshes the links when the corpus or threshold changes.
+
 The MCP server currently exposes **44 tools**, including the native-subtask batch operation. See the [client compatibility guide](docs/client-compatibility.md) for verification, usage, and diagnostics.
 
 Legacy aliases remain **legacy metadata for older clients** for one compatibility window:

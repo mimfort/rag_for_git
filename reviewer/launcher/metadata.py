@@ -10,6 +10,13 @@ from reviewer.launcher.models import (
 )
 
 COMMAND_PRESENTATION = {
+    ("sync-tasks",): CommandPresentation(
+        summary="Синхронизировать задачи и связи RRF",
+        details="Читает доску репозитория и обновляет локальные задачи, их векторы и граф похожих карточек.",
+        effects=(Effect.READ, Effect.NETWORK, Effect.WRITE),
+        scenarios=("Обновление задач с доски", "Поиск близких по смыслу задач"),
+        keywords=("sync", "синхронизация", "задачи", "rrf", "neo4j"),
+    ),
     ("backfill-task-prs",): CommandPresentation(
         summary="Восстановить связи задач с PR",
         details=(

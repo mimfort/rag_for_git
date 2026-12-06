@@ -2,8 +2,10 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import PrivateAttr
+from pydantic import Field, PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from reviewer.rrf import RRF_K, TASK_SIMILARITY_MIN_RRF
 
 SeverityLevel = Literal["low", "medium", "high", "critical"]
 SuggestionsMode = Literal["apply", "text"]
@@ -130,6 +132,9 @@ class Settings(BaseSettings):
     yougile_api_base: str = ""         # base URL yougile; пусто → дефолт по типу
     youtrack_token: str = ""           # permanent token youtrack (perm:...)
     youtrack_base_url: str = ""        # base URL youtrack API; обязателен (инстанс-специфичен)
+    task_similarity_min_rrf: float = Field(
+        default=TASK_SIMILARITY_MIN_RRF, gt=1 / (RRF_K + 1), le=2 / (RRF_K + 1)
+    )
     # вложения задач (PRI-196): лимиты скачивания/парсинга для server-side синка.
     task_attachment_max_bytes: int = 10 * 1024 * 1024   # пропуск файлов больше (байт)
     task_attachment_timeout: float = 10.0               # таймаут скачивания одного файла (с)

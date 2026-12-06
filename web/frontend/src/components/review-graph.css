@@ -108,3 +108,43 @@
   .rg-branch { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .rg-node { padding: 9px 10px; }
 }
+
+.rg-task-context { display: grid; min-width: 0; gap: 20px; }
+.rg-similarities {
+  display: grid; gap: 8px; min-width: 0; margin-left: 26px;
+}
+.task-reviews .rg-similarities h3 {
+  margin: 0; font: 650 11px/1.5 var(--font-sans, sans-serif); color: #295e70;
+}
+.rg-key-similar i { width: 18px; border-top: 2px dashed #477f92; }
+.rg-node.rg-similar {
+  --node-tint: #e4f1f3; --node-accent: #356779;
+  border-color: #9dbfc7; border-style: dashed; background: #f9fdfd;
+  gap: 6px; padding: 9px;
+}
+.rg-similar .rg-icon { width: 20px; height: 20px; }
+.rg-similar .rg-icon svg { width: 13px; height: 13px; }
+.rg-similar strong { color: #285768; }
+.rg-edges [data-kind=similar] { color: #6899a7; }
+.rg-edges [data-kind=similar] path { stroke-dasharray: 4 4; }
+.rg-more {
+  justify-self: start; padding: 3px 6px; border: 0; border-radius: 4px;
+  background: #f0f7f6; cursor: pointer; font-size: 12px;
+}
+.rg-more:hover, .rg-more:focus-visible { text-decoration: underline; }
+.task-reviews .rg-footnote {
+  padding: 9px 16px; border-top: 1px solid #d5e0dc; border-radius: 0 0 12px 12px;
+  background: #f1f5f2; color: #485e58; font-size: 12px; line-height: 1.4;
+}
+.rg-no-prs .rg-canvas { grid-template-columns: minmax(0, 27rem); }
+.rg-no-prs .rg-branches { display: none; }
+@container (max-width: 610px) {
+  .rg-task-context { gap: 10px; }
+  .rg-similarities { gap: 6px; margin-left: 29px; }
+}
+.rg-more-prs {
+  padding: 5px 9px;
+  border: 1px solid #d5dad9;
+  background: #fafcfb;
+}
+.rg-node .rg-open { flex: none; margin: 5px 0 0 auto; color: var(--node-accent); }

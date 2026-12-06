@@ -214,6 +214,54 @@ class TaskGraph:
         return {"key": r["key"], "title": r["title"], "status": r["status"],
                 "url": r["url"], "prs": r["prs"], "linked": linked}
 
+    def similarity_state(self, project: str) -> dict:
+        records, _, _ = self._driver.execute_query(
+            "MATCH (s:TaskSimilaritySnapshot {project:$project}) "
+            "OPTIONAL MATCH (:Task {project:$project})-[r:SIMILAR_TO {method:'rrf'}]->(n:Task) "
+            "WITH s,count(CASE WHEN n.project=$project THEN r END) AS valid, "
+            "count(CASE WHEN coalesce(n.project,'')<>$project THEN r END) AS wrong_outgoing "
+            "OPTIONAL MATCH (m:Task)-[i:SIMILAR_TO {method:'rrf'}]->(:Task {project:$project}) "
+            "WHERE coalesce(m.project,'')<>$project "
+            "WITH s,valid,wrong_outgoing,count(i) AS wrong_incoming "
+            "RETURN s.signature AS signature,s.edges AS edges,valid AS actual_edges, "
+            "wrong_outgoing + wrong_incoming AS foreign_edges",
+            project=project, routing_="r",
+        )
+        return records[0].data() if records else {}
+
+    def replace_similar_tasks(self, project: str, edges: list[dict], signature: str,
+                              min_score: float, version: str) -> None:
+        """Replace one project's ranked edges and checkpoint together, or roll back both."""
+        def replace(tx):
+            tx.run(
+                "MATCH (:Task {project:$project})-[r:SIMILAR_TO {method:'rrf'}]->() DELETE r",
+                project=project,
+            ).consume()
+            # A board move also leaves incoming recommendations from the former project.
+            tx.run(
+                "MATCH (old:Task)-[r:SIMILAR_TO {method:'rrf'}]->(:Task {project:$project}) "
+                "WHERE coalesce(old.project,'')<>$project DELETE r", project=project,
+            ).consume()
+            record = tx.run(
+                "UNWIND $edges AS e "
+                "MATCH (a:Task {key:e.source, project:$project}), "
+                "(b:Task {key:e.target, project:$project}) "
+                "MERGE (a)-[r:SIMILAR_TO {method:'rrf'}]->(b) "
+                "SET r.rank=e.rank,r.score=e.score RETURN count(r) AS written",
+                edges=edges, project=project,
+            ).single(strict=True)
+            if record["written"] != len(edges):
+                raise ValueError("Scoped task nodes missing from the task graph.")
+            tx.run(
+                "MERGE (s:TaskSimilaritySnapshot {project:$project}) "
+                "SET s.signature=$signature,s.edges=$edges,s.min_score=$min_score,s.version=$version",
+                project=project, signature=signature, edges=len(edges), min_score=min_score,
+                version=version,
+            ).consume()
+
+        with self._driver.session() as session:
+            session.execute_write(replace)
+
     def keys_with_prs(self, project: str = "") -> set[str]:
         """Ключи :Task с ребром IMPLEMENTED_BY; при project — только этого проекта."""
         if project:

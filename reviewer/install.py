@@ -113,6 +113,8 @@ REVIEW_BUG_REPORTS=true
 TASK_BOARD_MCP=
 TASK_BOARD_KEY_PATTERN=
 TASK_BOARD_URL_TEMPLATE=
+# Минимальная сумма обратных рангов BM25 и векторного поиска для связи задач.
+TASK_SIMILARITY_MIN_RRF=0.030
 
 # --- Веб-админка наблюдаемости (опционально; пусто = без аутентификации) ---
 WEB_ADMIN_USER=

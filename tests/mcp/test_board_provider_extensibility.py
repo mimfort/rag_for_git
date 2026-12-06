@@ -18,6 +18,9 @@ from reviewer.tasks.sync import SyncService
 
 
 class _TaskService:
+    def refresh_similar_tasks(self, project, active_keys):
+        return []
+
     def __init__(self):
         self.indexed = []
 

@@ -82,3 +82,98 @@ test('Сбой API, частичный ответ Neo4j и PR без прого�
   await pr.click()
   await expect(page.getByText('Для этого PR прогонов ревью пока нет.')).toBeVisible()
 })
+
+test('Пунктир ведёт от задачи к смысловым соседям, а прогон и общая задача остаются на ветке PR', async ({ page }) => {
+  await taskRoutes(page)
+  const similar = [
+    { ...neighbour, key: 'id-11', label: 'RON-67', rank: 1, score: 0.0328 },
+    { ...neighbour, key: 'id-12', label: 'RON-68', rank: 2, score: 0.0251 },
+    { ...neighbour, key: 'id-13', label: 'RON-69', rank: 3, score: 0.0229 },
+  ]
+  const withFindings = { ...first, number: 102, runs: [{ ...first.runs[0], id: 82, findings_count: 2 }] }
+  await page.route('**/api/task-reviews?**', r => r.fulfill({ json: {
+    graph_available: true, prs: [second, { ...first, number: 103 }, withFindings], similar_tasks: similar,
+  } }))
+  await page.goto(path)
+  const graph = page.getByRole('group', {name:'Граф связей задачи', exact:true})
+  const semantic = graph.getByRole('region', {name:'Похожие по смыслу · RRF'})
+  await expect(semantic.getByRole('link')).toHaveCount(2)
+  await expect(graph.locator('.rg-branch').first()).toHaveAttribute('aria-label', 'Связи ' + repo + '#102')
+  await expect(graph.locator('.rg-branch').nth(1)).toHaveAttribute('aria-label', 'Связи ' + repo + '#103')
+  await expect(graph.locator('.rg-branch')).toHaveCount(2)
+  await graph.getByRole('button', {name:'Показать ещё 1 PR'}).click()
+  await expect(graph.locator('.rg-branch')).toHaveCount(3)
+  await expect(semantic.getByRole('link').first()).toHaveAttribute('data-parent','task')
+  await expect(semantic.getByRole('link').first()).toContainText('Место 1 · RRF 0,0328')
+  await expect(graph.locator('.rg-edges [data-kind=similar] path').first()).toHaveCSS('stroke-dasharray','4px, 4px')
+  const shared = graph.getByRole('group',{name:'Связи ' + repo + '#103'})
+  await expect(shared.getByRole('link',{name:/RON-55/})).toHaveAttribute('data-parent',repo + '#103')
+  await expect(shared.getByRole('link',{name:/Прогон #8/})).toHaveAttribute('data-parent',repo + '#103')
+  await semantic.getByRole('button', {name:'Ещё 1'}).focus()
+  await page.keyboard.press('Enter')
+  await expect(semantic.getByRole('link')).toHaveCount(3)
+  await expect(semantic.getByRole('link').last()).toHaveAttribute('href','/tasks/id-13?project=RON&tab=review')
+  await expect(graph.getByText('RRF объединяет порядок результатов поиска по словам и векторам.')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()!.width)
+})
+
+test('У задачи без PR смысловой сосед доступен и в графе, и в списке', async ({page}) => {
+  await taskRoutes(page)
+  await page.route('**/api/task-reviews?**', r => r.fulfill({ json: {
+    graph_available:true, prs:[], similar_tasks:[{...neighbour, rank:1, score:0.02}],
+  } }))
+  await page.goto(path)
+  await expect(page.getByText('Связанные PR не найдены.')).toBeVisible()
+  await expect(page.getByRole('group',{name:'Граф связей задачи',exact:true}).getByRole('link',{name:/RON-55/})).toBeVisible()
+  await page.getByRole('button',{name:'Список',exact:true}).click()
+  const section = page.getByRole('region',{name:'Похожие по смыслу · RRF'})
+  await expect(section.getByRole('heading', {name:'Похожие по смыслу · RRF'})).toBeVisible()
+  await section.getByRole('link',{name:/RON-55/}).focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/tasks\/id-2\?project=RON&tab=review$/)
+})
+
+test('Из выбранного PR можно пройти через общую каноническую задачу в другой репозиторий и вернуться', async ({page}) => {
+  await taskRoutes(page)
+  const shared = {key: task.key, project: task.project, label: task.aliases[0], title: task.title}
+  const published = {repo:'example/other', number:103, title:'Контракты релиза', url:null}
+  const another = {...published, number:104, title:'Исправить метаданные Alembic'}
+  const origin = {...first, number:102}
+  const seen: Array<[string | null, string | null, string | null]> = []
+  await page.route('**/api/task-reviews?**', r => {
+    const q = new URL(r.request().url()).searchParams
+    const key = q.get('key')
+    seen.push([key, q.get('peer_repo'), q.get('peer_pr')])
+    const selected = q.get('peer_pr') === '102' && q.get('peer_repo') === repo
+    const prs = key === neighbour.key
+      ? [{ ...first, ...published, runs:[], related_tasks:[] }]
+      : [{...origin, ...(selected && {peer_prs: [
+        {...published, via_tasks:[neighbour]}, {...another, via_tasks:[neighbour, shared]},
+      ], peer_prs_more:true})}, {...first,...another}]
+    return r.fulfill({ json:{key, project: key === neighbour.key ? neighbour.project : task.project,
+      graph_available:true, prs} })
+  })
+  await page.goto(path)
+  await page.getByRole('group',{name:'Граф связей задачи',exact:true}).getByRole('link',{name:/PR #102/}).click()
+  const peers = page.getByRole('region',{name:'Через общую задачу',exact:true})
+  const neighbourPR = peers.getByRole('link',{name:/PR #103.*Контракты релиза/})
+  await expect(neighbourPR).toBeVisible()
+  expect(seen).toContainEqual([task.key, null, null])
+  expect(seen).toContainEqual([task.key, repo, '102'])
+  await expect(neighbourPR).toHaveAttribute('href','/tasks/id-2?project=RON&tab=review&reviewRepo=example%2Fother&reviewPr=103')
+  await expect(peers.getByRole('link',{name:/PR #104/})).toHaveAttribute('href','/tasks/id-1?project=PRI&tab=review&reviewRepo=example%2Fother&reviewPr=104')
+  await expect(peers.getByText('RON-55 / PRI-81', {exact:true})).toBeVisible()
+  await expect(peers.getByText(/Показаны первые 8 PR/)).toBeVisible()
+  const start = page.url()
+  await page.reload()
+  await neighbourPR.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('heading', {name:'Прогоны PR #103'})).toBeVisible()
+  expect(seen).toContainEqual([neighbour.key, published.repo, '103'])
+  await page.reload()
+  await expect(page.getByRole('heading', {name:'Прогоны PR #103'})).toBeVisible()
+  await page.goBack()
+  await expect(page).toHaveURL(start)
+  await expect(neighbourPR).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()!.width)
+})

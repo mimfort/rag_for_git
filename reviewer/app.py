@@ -113,6 +113,7 @@ def build_components(settings: Settings, connect: bool = True) -> Components:
             task_store, task_graph, embedder,
             max_chars=settings.max_tool_result_chars,
             attachment_embed_chars=settings.task_attachment_embed_chars,
+            similarity_min_rrf=settings.task_similarity_min_rrf,
         )
         subtask_operation_store = SubtaskOperationStore(
             settings.pg_dsn,

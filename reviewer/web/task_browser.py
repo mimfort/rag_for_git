@@ -320,11 +320,16 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
 
     @router.get("/api/task-reviews")
     def reviews(key: str = Query(min_length=1, max_length=256),
-                project: str = Query(max_length=256), repo: str | None = Query(None, max_length=512)):
+                project: str = Query(max_length=256), repo: str | None = Query(None, max_length=512),
+                peer_repo: str | None = Query(None, min_length=1, max_length=512),
+                peer_pr: int | None = Query(None, ge=1, le=2_147_483_647)):
+        if (peer_repo is None) != (peer_pr is None):
+            raise HTTPException(422, "Для выбора PR укажите его репозиторий и номер.")
+        selected = (peer_repo.strip().lower(), peer_pr) if peer_repo is not None else None
         try:
             task, _, locations, repo = resolve(key, project, repo)
             archive_repos = ({repo} if repo else set(locations)) if locations else None
-            return list_task_reviews(history, graph, task, project, archive_repos)
+            return list_task_reviews(history, graph, task, project, archive_repos, selected)
         except HTTPException:
             raise
         except Exception as exc:

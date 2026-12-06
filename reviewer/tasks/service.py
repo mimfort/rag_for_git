@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 
+from reviewer.rrf import TASK_SIMILARITY_MIN_RRF
 from reviewer.storage_health import is_embedder_unavailable, is_storage_unavailable
 from reviewer.tasks.graph import PRRef
 from reviewer.tasks.pr_evidence import PullEvidence, plan_links
@@ -53,12 +54,14 @@ class TaskService:
     """Оркестрация индексации и обхода графа задач."""
 
     def __init__(self, store, graph, embedder, *, max_chars: int = 8000,
-                 attachment_embed_chars: int = 8000) -> None:
+                 attachment_embed_chars: int = 8000,
+                 similarity_min_rrf: float = TASK_SIMILARITY_MIN_RRF) -> None:
         self._store = store
         self._graph = graph          # None, если Neo4j не подключён
         self._embedder = embedder
         self._max_chars = max_chars
         self._attachment_embed_chars = attachment_embed_chars
+        self._similarity_min_rrf = similarity_min_rrf
 
     def index_task(self, task: dict) -> dict:
         """Проиндексировать нормализованный TaskBrief: эмбеддинг (дедуп) + граф."""
@@ -384,6 +387,10 @@ class TaskService:
                                 m["key"], exc_info=True)
                     warnings.append(f"graph {m['key']}: {type(e).__name__}: {e}")
         return {"meta_refreshed": len(metas), "warnings": warnings}
+
+    def refresh_similar_tasks(self, project: str | None, active_keys: list[str]) -> list[dict]:
+        from reviewer.tasks.similarity import refresh_similar_tasks
+        return refresh_similar_tasks(self._store, self._graph, project, active_keys, self._similarity_min_rrf)
 
     def search_hits(self, query: str, top_k: int | None = None,
                     project: str | None = None, *, strict: bool = False) -> list | None:

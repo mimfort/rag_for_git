@@ -13,3 +13,5 @@ from __future__ import annotations
 RRF_K = 60
 """Знаменатель RRF: score = Σ 1/(RRF_K + rank). Одно объявление на систему —
 питоновское слияние подзапросов и оба SQL берут значение отсюда."""
+
+TASK_SIMILARITY_MIN_RRF = 0.030

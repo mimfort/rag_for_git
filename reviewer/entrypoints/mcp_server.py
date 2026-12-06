@@ -129,7 +129,8 @@ def create_server(service: MCPReviewService) -> FastMCP:
         force_renormalize=True ignores the watermark and re-normalizes every task —
         a one-off after normalization rules change (PRI-213); content_hash dedup keeps
         the embedding cost to actually-changed descriptions.
-        Returns a compact counts summary with by_board breakdown."""
+        A full sync also refreshes project-scoped RRF recommendations using indexed task vectors.
+        Returns counts with by_board and a similarity refresh summary."""
         return service.sync_board(
             board=board,
             limit=limit,

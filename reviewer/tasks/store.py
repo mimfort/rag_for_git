@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import threading
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 
 from pgvector import Vector
@@ -290,21 +291,67 @@ class TaskStore:
             conn.commit()
         return result.rowcount
 
+    def similarity_projects(self, active_keys: list[str]) -> list[str]:
+        with self._connect() as conn:
+            return [row[0] for row in conn.execute(
+                "SELECT DISTINCT project FROM tasks WHERE project <> '' AND key = ANY(%s) "
+                "ORDER BY project", (active_keys,),
+            )]
+
+    @contextmanager
+    def similarity_snapshot(self, project: str):
+        """Serialize graph writers; each reader starts its PG snapshot after taking the lock."""
+        with self._connect() as conn:
+            lock = ("reviewer:task-similarity:" + project,)
+            conn.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", lock)
+            try:
+                conn.commit()
+                with conn.transaction():
+                    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    yield conn
+            finally:
+                conn.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", lock)
+
+    @staticmethod
+    def lexical_corpus_hash(conn) -> str:
+        # BM25 document frequencies are shared across the full index even for
+        # project-scoped hits. Only the aggregate digest leaves PostgreSQL.
+        return conn.execute(
+            "SELECT md5(coalesce(string_agg(id::text || ':' || content_hash, ',' ORDER BY id), '')) "
+            "FROM tasks"
+        ).fetchone()[0]
+
+    @staticmethod
+    def similarity_inputs(conn, project: str) -> list:
+        # Hash the actual vector on the server. An unchanged sync never transfers vectors.
+        return conn.execute(
+            "SELECT key, title, content_hash, md5(vector_send(embedding)) FROM tasks "
+            "WHERE project = %s ORDER BY key", (project,),
+        ).fetchall()
+
+    @staticmethod
+    def similarity_vectors(conn, project: str):
+        return conn.execute(
+            "SELECT key, title, embedding FROM tasks WHERE project=%s "
+            "AND embedding IS NOT NULL ORDER BY key", (project,),
+        )
+
     def search(self, query_text: str, query_embedding: list[float],
                top_k: int = 5, candidates: int = 50,
-               project: str | None = None) -> list[TaskHit]:
+               project: str | None = None, *, connection=None) -> list[TaskHit]:
         """Гибрид RRF (BM25 ⊕ ANN). При project — скоуп по проекту (PRI-170)."""
         proj = "AND project = %(project)s" if project else ""
         sql = f"""
         WITH bm25 AS (
             SELECT id, RANK() OVER (ORDER BY pdb.score(id) DESC) AS rank
             FROM tasks WHERE text @@@ %(q)s {proj}
-            ORDER BY pdb.score(id) DESC LIMIT %(cand)s
+            ORDER BY pdb.score(id) DESC, id LIMIT %(cand)s
         ),
         ann AS (
             SELECT id, RANK() OVER (ORDER BY embedding <=> %(vec)s) AS rank
-            FROM tasks WHERE TRUE {proj}
-            ORDER BY embedding <=> %(vec)s LIMIT %(cand)s
+            FROM tasks WHERE embedding IS NOT NULL
+              AND (embedding <=> %(vec)s) < 'Infinity'::float8 {proj}
+            ORDER BY embedding <=> %(vec)s, id LIMIT %(cand)s
         ),
         rrf AS (
             SELECT id, 1.0/(%(rrf_k)s::int + rank) AS s FROM bm25
@@ -313,13 +360,13 @@ class TaskStore:
         SELECT t.key, t.title, t.status, t.aliases, SUM(r.s) AS score
         FROM rrf r JOIN tasks t USING (id)
         GROUP BY t.id, t.key, t.title, t.status, t.aliases
-        ORDER BY score DESC LIMIT %(k)s
+        ORDER BY score DESC, t.key LIMIT %(k)s
         """
         params = {"q": _bm25_query(query_text), "vec": Vector(query_embedding),
                   "cand": candidates, "k": top_k, "rrf_k": RRF_K}
         if project:
             params["project"] = project
-        with self._connect() as conn:
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
             rows = conn.execute(sql, params).fetchall()
         return [TaskHit(key=k, title=t, status=s, score=float(sc), aliases=list(a or []))
                 for (k, t, s, a, sc) in rows]

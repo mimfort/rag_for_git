@@ -1,13 +1,48 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { GitBranch, List, Network } from 'lucide-react'
+import { ArrowRight, ChevronRight, GitBranch, List, Network } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import type { Finding, RunDetail } from '../api'
 import { fmtDatetime } from '../utils'
 import { useResource } from '../workspace'
-import ReviewGraph, { relatedTaskTarget, runLabels, type PullRequest, type Selection } from './ReviewGraph'
+import ReviewGraph, { relatedTaskTarget, runLabels, similarityMeta, similarityNote, similarityTitle, type PullRequest, type Selection, type SimilarTask } from './ReviewGraph'
 import './task-reviews.css'
 
-type ReviewIndex = { key: string; project: string; graph_available: boolean; prs: PullRequest[] }
+type ReviewIndex = { key: string; project: string; graph_available: boolean; prs: PullRequest[]; similar_tasks?: SimilarTask[] }
+const noSimilar: SimilarTask[] = []
+
+function SimilarTaskList({ tasks }: { tasks: SimilarTask[] }) {
+  return <section className="tr-related tr-similar" aria-label={similarityTitle}>
+    <h3>{similarityTitle}</h3><p>{similarityNote}</p>
+    {tasks.map(task => <Link className="tr-row" key={JSON.stringify([task.project, task.key])} to={relatedTaskTarget(task)}>
+      <span><strong>{task.label || task.key}</strong>{task.title && <small>{task.title}</small>}</span>
+      <span className="tr-row-meta">{similarityMeta(task)} <span aria-hidden="true">›</span></span>
+    </Link>)}
+  </section>
+}
+
+function PeerPRs({ pr, taskKey, project }: { pr: PullRequest; taskKey: string; project: string }) {
+  if (!pr.peer_prs?.length) return null
+  return <section className="tr-peers" aria-label="Через общую задачу">
+    <h3><GitBranch size={16} aria-hidden="true"/>Через общую задачу</h3>
+    <ul>{pr.peer_prs.map(peer => {
+      const via = peer.via_tasks.find(t => t.key === taskKey && t.project === project) ?? peer.via_tasks[0]
+      if (!via) return null
+      return <li key={JSON.stringify([peer.repo, peer.number])}>
+        <Link className="tr-peer-link" to={relatedTaskTarget(via, peer)}>
+          <span className="tr-peer-path">
+            <span>PR #{pr.number}</span><ArrowRight aria-hidden="true"/>
+            <span className="tr-shared">{peer.via_tasks.map(t => t.label || t.key).join(' / ')}</span>
+            <ArrowRight aria-hidden="true"/><strong>PR #{peer.number}</strong>
+          </span>
+          {peer.title && <span className="tr-peer-title">{peer.title}</span>}
+          <small>{peer.repo}</small><ChevronRight className="tr-peer-open" size={16} aria-hidden="true"/>
+        </Link>
+      </li>
+    })}</ul>
+    {pr.peer_prs_more && <p>Показаны первые 8 PR. Остальные можно найти в карточке общей задачи.</p>}
+  </section>
+}
+
 type StoredFinding = Finding & { outcome?: string | null; reject_reason?: string | null }
 type StoredRun = Omit<RunDetail, 'findings'> & { findings: StoredFinding[] }
 const outcomeLabels: Record<string, string> = {
@@ -59,11 +94,16 @@ type ReviewProps = { project: string; taskKey: string; taskLabel: string; taskTi
 export default function TaskReviews({ project, taskKey, taskLabel, taskTitle, taskRepo }: ReviewProps) {
   const [params] = useSearchParams()
   const [presentation, setPresentation] = useState<'graph' | 'list'>('graph')
-  const query = new URLSearchParams({ key: taskKey, project })
-  if (taskRepo) query.set('repo', taskRepo)
-  const index = useResource<ReviewIndex>('/api/task-reviews?' + query)
   const repo = params.get('reviewRepo')
   const prNumber = params.get('reviewPr')
+  const query = new URLSearchParams({ key: taskKey, project })
+  if (taskRepo) query.set('repo', taskRepo)
+  if (repo && prNumber && /^[1-9]\d*$/.test(prNumber)) {
+    query.set('peer_repo', repo)
+    query.set('peer_pr', prNumber)
+  }
+  const index = useResource<ReviewIndex>('/api/task-reviews?' + query)
+  const similarTasks = index.data?.similar_tasks ?? noSimilar
   const runId = params.get('reviewRun')
   const findingId = params.get('reviewFinding')
   const pr = index.data?.prs.find(p => p.repo === repo && String(p.number) === prNumber)
@@ -108,15 +148,17 @@ export default function TaskReviews({ project, taskKey, taskLabel, taskTitle, ta
       return <p className="tr-notice">Выбранная запись не найдена в истории этой задачи. <Link to={target()}>Все PR</Link></p>
     }
     if (!pr) {
-      if (!index.data.prs.length) return <p className="tr-empty">
+      const noPRs = !index.data.prs.length && <p className="tr-empty">
         {index.data.graph_available ? 'Связанные PR не найдены.' : 'В доступных источниках нет связанных PR.'}
       </p>
-      if (presentation === 'graph') return <ReviewGraph taskLabel={taskLabel} taskTitle={taskTitle}
-        taskTarget={taskTarget} prs={index.data.prs} target={target}/>
-      return index.data.prs.map(p => <Link className="tr-row" key={p.repo + '#' + p.number} to={target({ repo: p.repo, pr: p.number })}>
+      if (noPRs && !similarTasks.length) return noPRs
+      if (presentation === 'graph') return <><ReviewGraph key={JSON.stringify([project, taskKey])}
+        taskLabel={taskLabel} taskTitle={taskTitle} taskTarget={taskTarget} prs={index.data.prs}
+        similarTasks={similarTasks} target={target}/>{noPRs}</>
+      return <>{noPRs}{index.data.prs.map(p => <Link className="tr-row" key={p.repo + '#' + p.number} to={target({ repo: p.repo, pr: p.number })}>
         <span><strong>PR #{p.number}{p.title && ' · ' + p.title}</strong><small>{p.repo}</small></span>
         <span className="tr-row-meta">Прогоны · {p.runs.length} <span aria-hidden="true">›</span></span>
-      </Link>)
+      </Link>)}{similarTasks.length > 0 && <SimilarTaskList tasks={similarTasks}/>}</>
     }
     const selectedPR = { repo: pr.repo, pr: pr.number }
     if (!run) return <>
@@ -131,6 +173,7 @@ export default function TaskReviews({ project, taskKey, taskLabel, taskTitle, ta
         <span><strong>Прогон #{r.id}</strong><small>{fmtDatetime(r.created_at)} · {runLabels[r.status] ?? r.status}{r.dry_run && ' · Без публикации'}</small></span>
         <span className="tr-row-meta">Замечания · {r.findings_count} <span aria-hidden="true">›</span></span>
       </Link>)}
+      <PeerPRs pr={pr} taskKey={index.data.key} project={index.data.project}/>
       {!!pr.related_tasks?.length && <section className="tr-related">
         <h4>Другие задачи этого PR</h4>
         {pr.related_tasks.map(task => <Link className="tr-row" key={JSON.stringify([task.project, task.key])} to={relatedTaskTarget(task)}>
@@ -160,7 +203,7 @@ export default function TaskReviews({ project, taskKey, taskLabel, taskTitle, ta
     <div className="tr-header">
       <h2><GitBranch aria-hidden="true" size={19}/>Связанные PR и ревью</h2>
       {index.data && <span className="tr-count" aria-label={`Количество PR: ${index.data.prs.length}`}>{index.data.prs.length}</span>}
-      {!!index.data?.prs.length && !pr && !invalid && <div className="tr-views" role="group" aria-label="Представление связей">
+      {(!!index.data?.prs.length || !!similarTasks.length) && !pr && !invalid && <div className="tr-views" role="group" aria-label="Представление связей">
         <button type="button" aria-pressed={presentation === 'graph'} onClick={() => setPresentation('graph')}><Network size={14}/>Граф</button>
         <button type="button" aria-pressed={presentation === 'list'} onClick={() => setPresentation('list')}><List size={14}/>Список</button>
       </div>}

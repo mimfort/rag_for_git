@@ -43,7 +43,7 @@ def test_graph_failure_keeps_evidenced_pr_with_no_runs(monkeypatch):
     result = task_reviews.list_task_reviews(history, graph, task, "T")
 
     assert result == {
-        "project": "T", "key": "T-1", "graph_available": False,
+        "project": "T", "key": "T-1", "graph_available": False, "similar_tasks": [],
         "prs": [{"repo": "owner/name", "number": 42, "url": "https://github.com/Owner/Name/pull/42",
                  "title": None, "related_tasks": [], "sources": ["description", "brief_quality"], "runs": []}],
     }
@@ -155,6 +155,21 @@ def test_alias_graph_measurements_and_repeated_runs(infrastructure_test_settings
         assert [(r["id"], r["findings_count"]) for r in prs["owner/first", 3]["runs"]] == [(2, 0), (1, 2)]
         assert [r["id"] for r in prs["owner/second", 3]["runs"]] == [3]
         assert prs["owner/graph", 10]["runs"] == []
+        graph.driver.execute_query(
+            "MATCH (s:Task {key:$key, test:$tag}) "
+            "CREATE (s)-[:IMPLEMENTED_BY]->(:PR {test:$tag, repo:'another/repo', number:10, title:'Follow-up'}) "
+            "CREATE (s)-[:SIMILAR_TO {method:'rrf'}]->(n:Task {key:$near, project:'A', test:$tag}) "
+            "CREATE (n)-[:IMPLEMENTED_BY]->(:PR {test:$tag, repo:'unrelated/repo', number:10})",
+            key=tag + "-sibling", near=tag + "-similar", tag=tag,
+        )
+        selected = task_reviews.list_task_reviews(history, graph, task_browser.read_task(history, alias, "A"),
+                                                  "A", selected=("owner/graph", 10))
+        viewed = next(p for p in selected["prs"] if p["repo"] == "owner/graph")
+        routes = {(p["repo"], p["number"]): [v["key"] for v in p["via_tasks"]] for p in viewed["peer_prs"]}
+        assert routes == {("owner/first", 3): [tag], ("owner/second", 3): [tag],
+                          ("another/repo", 10): [tag + "-sibling"]}
+        assert viewed["peer_prs_more"] is False
+        assert all("peer_prs" not in p for p in selected["prs"] if p != viewed)
         assert prs["owner/graph", 10]["title"] == "Verified change"
         assert prs["owner/graph", 10]["related_tasks"] == [{
             "key": tag + "-sibling", "project": "A", "label": "A-204", "title": "Другой участник PR",
@@ -177,6 +192,41 @@ def test_alias_graph_measurements_and_repeated_runs(infrastructure_test_settings
         with pytest.raises(HTTPException) as missing:
             task_browser.read_task(history, alias, "B")
         assert missing.value.status_code == 404
+    finally:
+        try:
+            graph.driver.execute_query("MATCH (n {test:$tag}) DETACH DELETE n", tag=tag)
+        finally:
+            graph.close()
+            history.close()
+
+
+@pytest.mark.integration
+def test_semantic_edges_are_outgoing_project_scoped_and_can_exist_without_pr(infrastructure_test_settings):
+    settings = infrastructure_test_settings
+    history = ReviewHistory(settings.pg_dsn, min_size=1, max_size=1)
+    graph = GraphStore(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
+    tag = uuid4().hex
+    try:
+        with history.connection() as conn:
+            conn.execute("CREATE TEMP TABLE tasks (key text, aliases text[], title text, project text)")
+            conn.execute("CREATE TEMP TABLE brief_quality (task_key text, repo text, pr_number int)")
+            conn.execute("INSERT INTO tasks VALUES (%s, ARRAY['A-7'], 'Тема', 'A')", (tag + "-neighbor",))
+        graph.driver.execute_query(
+            "CREATE (s:Task {key:$tag, project:'A', test:$tag}) "
+            "WITH s UNWIND $refs AS ref "
+            "CREATE (t:Task {key:$tag + ref.suffix, project:ref.board, test:$tag}) "
+            "CREATE (s)-[:SIMILAR_TO {method:ref.method, rank:ref.rank, score:0.032}]->(t)",
+            tag=tag, refs=[
+                {"suffix": "-neighbor", "board": "A", "method": "rrf", "rank": 1},
+                {"suffix": "-deleted", "board": "A", "method": "rrf", "rank": 2},
+                {"suffix": "-other-board", "board": "B", "method": "rrf", "rank": 3},
+            ],
+        )
+        result = task_reviews.list_task_reviews(history, graph, {"key": tag}, "A")
+        assert result["graph_available"] and result["prs"] == []
+        assert result["similar_tasks"] == [{"key": tag + "-neighbor", "project": "A",
+            "label": "A-7", "title": "Тема", "rank": 1, "score": 0.032}]
+        assert task_reviews.list_task_reviews(history, graph, {"key": tag + "-neighbor"}, "A")["similar_tasks"] == []
     finally:
         try:
             graph.driver.execute_query("MATCH (n {test:$tag}) DETACH DELETE n", tag=tag)

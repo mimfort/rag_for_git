@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import json
 import logging
@@ -139,6 +139,22 @@ def cli() -> None: ...
 
 
 cli.add_command(backfill_task_prs)
+
+
+@cli.command("sync-tasks")
+@click.option("--repo", required=True, help="Репозиторий с настроенной доской, например owner/name.")
+@click.option("--branch", help="Отслеживаемая ветка с настройками доски. По умолчанию используется основная.")
+def sync_tasks(repo: str, branch: str | None) -> None:
+    """Синхронизировать задачи и пересчитать связи похожих карточек через RRF."""
+    from reviewer.mcp.service import MCPReviewService
+
+    settings = Settings()
+    with closing(build_components(settings)) as components:
+        result = MCPReviewService(settings, components).sync_board(repo=repo, branch=branch)
+    click.echo(json.dumps(result, ensure_ascii=False, indent=2))
+    incomplete = any(s.get("status") in {"unavailable", "skipped"} for s in result.get("similarity", []))
+    if result.get("status") == "error" or result.get("failed") or incomplete:
+        raise click.exceptions.Exit(1)
 
 
 @cli.group("config")

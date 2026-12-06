@@ -391,5 +391,18 @@ class SyncService:
                              "protected": pr["protected_prs"]}
             agg["warnings"].extend(pr.get("warnings") or [])
         agg["purge"] = purge_summary
+        skip = None
+        if partial:
+            skip = "limited sync"
+        elif not all_complete:
+            skip = "incomplete listing"
+        elif not providers:
+            skip = "provider unavailable"
+        elif board_type and not board:
+            skip = "project unspecified"
+        if skip:
+            agg["similarity"] = [{"project": board, "status": "skipped", "reason": skip}]
+        else:
+            agg["similarity"] = self._tasks.refresh_similar_tasks(board, all_active)
         agg["by_board"] = by_board
         return agg
