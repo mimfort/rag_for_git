@@ -10,6 +10,17 @@ from reviewer.launcher.models import (
 )
 
 COMMAND_PRESENTATION = {
+    ("backfill-task-prs",): CommandPresentation(
+        summary="Восстановить связи задач с PR",
+        details=(
+            "Сопоставляет метаданные PR из JSON с карточками проекта. "
+            "Показывает найденные связи, а с --apply сохраняет их в Neo4j. "
+            "Параметр --board разрешает прочитать недостающие карточки из трекера."
+        ),
+        effects=(Effect.READ, Effect.NETWORK, Effect.WRITE),
+        scenarios=("Восстановление истории проекта",),
+        keywords=("задачи", "граф", "PR", "Neo4j", "GitHub"),
+    ),
     ("brief-provenance",): CommandPresentation(
         summary="Перепроверить ссылки сохранённого брифа",
         details=(

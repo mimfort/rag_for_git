@@ -28,6 +28,7 @@ def test_get_pull_request_maps_diff_refs_and_branches():
     assert pr.head_sha == "bbb"
     assert pr.base_ref == "main"
     assert pr.head_ref == "feature/x"
+    assert pr.url == "https://gitlab.com/o/r/-/merge_requests/7"
     assert pr.title == "My MR"
     assert pr.body == "desc"
     assert pr.draft is True

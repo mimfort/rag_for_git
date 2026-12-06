@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from reviewer.config.settings import Settings
 from reviewer.graph.store import GraphStore
 from reviewer.web.history import ReviewHistory
+from reviewer.web.task_reviews import list_task_reviews
 from reviewer.web.task_repositories import BriefIndex, Repository, build_brief_index, build_catalog, repository_rows
 from reviewer.web.task_briefs import ProjectClone, empty_brief, project_clone, read_brief
 
@@ -113,7 +114,8 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
                 graph.close()
                 graph = None
 
-    router = APIRouter(prefix="/api/tasks", lifespan=lifespan)
+    router = APIRouter(lifespan=lifespan)
+    tasks_router = APIRouter(prefix="/api/tasks")
 
     # Набор свидетельств общий для ввода запроса и обхода страниц. Хостовые
     # пути остаются на сервере; перед чтением файла клон проверяется заново.
@@ -144,7 +146,7 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
                 expires = time.monotonic() + 10
             return catalog, brief_index or BriefIndex()
 
-    @router.get("/repositories")
+    @tasks_router.get("/repositories")
     def list_repositories(project: str | None = Query(None, max_length=256),
                           repo: str | None = Query(None, max_length=512)) -> dict:
         if project is not None:
@@ -158,7 +160,7 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
         extra_counts = Counter(r for locations in files.additional.values() for r in locations)
         return {"repositories": repository_rows(entries, totals, direct, extra_counts)}
 
-    @router.get("")
+    @tasks_router.get("")
     def search_tasks(q: str = Query("", max_length=256),
                      project: str | None = Query(None, max_length=256),
                      repo: str | None = Query(None, max_length=512),
@@ -237,8 +239,7 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
         return {"tasks": tasks, "limit": limit, "offset": offset, "total": total,
                 "has_more": offset + len(tasks) < total}
 
-    def detail(key: str, project: str, repo: str | None,
-               citation: int | None = None, version: str | None = None) -> dict:
+    def resolve(key: str, project: str, repo: str | None):
         locations = None
         try:
             task = read_task(history, key, project)
@@ -264,6 +265,11 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
             repo = repo.strip().lower()
         if repo is not None and repo not in clones:
             raise HTTPException(404, "Репозиторий не зарегистрирован для проекта задачи.")
+        return task, clones, locations, repo
+
+    def detail(key: str, project: str, repo: str | None,
+               citation: int | None = None, version: str | None = None) -> dict:
+        task, clones, locations, repo = resolve(key, project, repo)
         if repo is None:
             preferred = settings.default_repo.strip().lower()
             if preferred in clones:
@@ -279,7 +285,7 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
                     keys = _brief_keys(history, task["key"], project)
                     brief = read_brief(clone, keys, citation, version)
                 else:
-                    brief = read_brief(clone, [key], citation, version, filenames=locations[repo])
+                    brief = read_brief(clone, [task["key"]], citation, version, filenames=locations[repo])
                     if citation is None and brief.get("text"):
                         from reviewer.metrics.brief_quality.briefs import _fenced_lines
                         task["title"] = next((line[2:].strip() for line, fenced in _fenced_lines(brief["text"])
@@ -299,15 +305,30 @@ def make_task_router(history: ReviewHistory, settings: Settings | None = None) -
             brief = empty_brief("unavailable", "Для проекта недоступен зарегистрированный клон.")
         return {"task": task, "repo": repo, "repos": list(clones), "brief": brief}
 
-    @router.get("/{key}")
+    @tasks_router.get("/{key}")
     def get_task(key: str, project: str = Query(..., max_length=256),
                  repo: str | None = Query(None, max_length=512)) -> dict:
         return detail(key, project, repo)
 
-    @router.get("/{key}/citations/{citation_id}")
+    @tasks_router.get("/{key}/citations/{citation_id}")
     def get_citation(key: str, citation_id: int, project: str = Query(..., max_length=256),
                      repo: str = Query(..., max_length=512),
                      version: str = Query(..., min_length=64, max_length=64)) -> dict:
         return detail(key, project, repo, citation_id, version)
+
+    router.include_router(tasks_router)
+
+    @router.get("/api/task-reviews")
+    def reviews(key: str = Query(min_length=1, max_length=256),
+                project: str = Query(max_length=256), repo: str | None = Query(None, max_length=512)):
+        try:
+            task, _, locations, repo = resolve(key, project, repo)
+            archive_repos = ({repo} if repo else set(locations)) if locations else None
+            return list_task_reviews(history, graph, task, project, archive_repos)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.exception("Не удалось прочитать историю ревью задачи")
+            raise HTTPException(503, detail="История ревью недоступна") from exc
 
     return router

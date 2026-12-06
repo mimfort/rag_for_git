@@ -107,6 +107,55 @@ class TaskGraph:
             rows=rows)
         return len(pairs)
 
+    def fill_pr_metadata(self, refs: list[tuple[PRRef, str]]) -> None:
+        """Enrich existing PR nodes identified by board links without adding task edges."""
+        rows = [{"id": ref.id, "repo": ref.repo, "number": ref.number, "url": ref.url,
+                 "sha": ref.sha, "title": title} for ref, title in refs]
+        if rows:
+            self._driver.execute_query(
+                "UNWIND $rows AS row MATCH (p:PR {id:row.id}) "
+                "WHERE p.repo=row.repo AND p.number=row.number "
+                "AND (coalesce(p.url, '')='' OR toLower(p.url)=toLower(row.url)) "
+                "SET p.title=CASE WHEN coalesce(p.title, '')='' THEN row.title ELSE p.title END, "
+                "p.sha=CASE WHEN coalesce(p.sha, '')='' THEN row.sha ELSE p.sha END, p.url=row.url",
+                rows=rows,
+            )
+
+    def link_confirmed_prs(self, rows: list[dict], touched: list[str], *, latest: bool) -> int:
+        """Atomically link canonical project tasks and retain their PR evidence."""
+        if not rows:
+            return 0
+
+        def check_count(result):
+            count = result.single(strict=True)["linked"]
+            if count != len(rows):
+                # Result transformers run inside the driver's managed transaction.
+                raise ValueError("A canonical task belongs to another Neo4j project.")
+            return count
+
+        return self._driver.execute_query(
+            "UNWIND $rows AS row "
+            "MERGE (t:Task {key: row.key}) "
+            "WITH t, row WHERE coalesce(t.project, '') IN ['', row.project] "
+            "SET t.project=row.project, "
+            "t.codes=reduce(acc=coalesce(t.codes, []), code IN row.codes | "
+            "CASE WHEN code IN acc THEN acc ELSE acc + code END), "
+            "t.title=CASE WHEN coalesce(t.title, '')='' THEN row.task_title ELSE t.title END "
+            "MERGE (p:PR {id: row.pid}) "
+            "SET p.repo=row.repo, p.number=row.number, p.url=row.url, "
+            "p.title=CASE WHEN row.title <> '' AND ($latest OR coalesce(p.title,'')='') "
+            "THEN row.title ELSE p.title END, "
+            "p.sha=CASE WHEN row.sha <> '' AND ($latest OR coalesce(p.sha,'')='') "
+            "THEN row.sha ELSE p.sha END "
+            "MERGE (t)-[r:IMPLEMENTED_BY]->(p) "
+            "SET r.evidence=reduce(acc=coalesce(r.evidence, []), proof IN row.evidence | "
+            "CASE WHEN proof IN acc THEN acc ELSE acc + proof END) "
+            "FOREACH (nid IN $touched | "
+            "MERGE (s:Symbol {repo:row.repo, branch:'', id:nid}) MERGE (p)-[:TOUCHES]->(s)) "
+            "RETURN count(*) AS linked",
+            rows=rows, touched=touched, latest=latest, result_transformer_=check_count,
+        )
+
     def link_pr(self, task_key: str, pr: PRRef, touched_node_ids: list[str]) -> None:
         """(:Task)-[:IMPLEMENTED_BY]->(:PR)-[:TOUCHES]->(:Symbol). Symbol скоупится по pr.repo.
 
@@ -138,7 +187,7 @@ class TaskGraph:
         и задачи чужих проектов отсекаются — PRI-170, критерий 3).
         """
         records, _, _ = self._driver.execute_query(
-            "MATCH (t:Task) WHERE $k IN t.codes "
+            "MATCH (t:Task) WHERE $k IN t.codes AND ($project = '' OR t.project = $project) "
             "RETURN t.key AS key, t.title AS title, t.status AS status, t.url AS url, "
             "[ (t)-[:IMPLEMENTED_BY]->(p:PR) | "
             "  {id: p.id, url: p.url, sha: p.sha, "

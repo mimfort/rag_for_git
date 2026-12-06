@@ -50,6 +50,7 @@ from reviewer.compose_lifecycle import (
     start_services,
     stop_services,
 )
+from reviewer.entrypoints.pr_backfill import backfill_task_prs
 from reviewer.gitutil import file_at_ref, list_python_files, repo_root, rev_parse, remote_url
 from reviewer.graph.backend import build_code_graph
 from reviewer.graph.metrics import (
@@ -135,6 +136,9 @@ def _substitution_note(path: str, repo: str) -> str:
 @click.group()
 @click.version_option(package_name="rag-reviewer", prog_name="reviewer")
 def cli() -> None: ...
+
+
+cli.add_command(backfill_task_prs)
 
 
 @cli.group("config")

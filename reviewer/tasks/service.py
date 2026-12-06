@@ -9,6 +9,7 @@ import logging
 
 from reviewer.storage_health import is_embedder_unavailable, is_storage_unavailable
 from reviewer.tasks.graph import PRRef
+from reviewer.tasks.pr_evidence import PullEvidence, plan_links
 from reviewer.tasks.pr_links import extract_pr_refs
 from reviewer.tasks.store import TaskRow, build_task_text, task_content_hash
 
@@ -501,6 +502,30 @@ class TaskService:
             "attachments": list(row.attachments or []),
             "links": list(row.links or []),
         }
+
+    def link_review_tasks(self, project: str | None, pull: PullEvidence, touched_node_ids: list[str]) -> None:
+        """Associate every confirmed, unambiguous PR task after successful posting."""
+        if not pull.codes or self._graph is None:
+            return
+        try:
+            if not project:
+                explicit = [code for code, proof in pull.codes.items() if "review_task_key" in proof]
+                if len(explicit) != 1:
+                    return
+                owner = self._store.unique_pr_task_identity(explicit[0])
+                if owner is None:
+                    return
+                project, task = owner
+                identities = [task]
+                pull = PullEvidence(pull.pr, pull.title, {explicit[0]: {"review_task_key"}})
+            else:
+                identities = self._store.pr_task_identities(project, set(pull.codes))
+            rows, skipped = plan_links(project, [pull], identities)
+            self._graph.link_confirmed_prs(rows, touched_node_ids, latest=True)
+            if skipped:
+                log.info("Unresolved task codes for %s: %d", pull.pr.id, len(skipped))
+        except Exception:
+            log.warning("Could not link tasks for %s", pull.pr.id, exc_info=True)
 
     def link_review(self, task_key: str, pr: PRRef, touched_node_ids: list[str]) -> None:
         """Авто-линковка PR↔задача↔код (fail-soft; no-op без графа/ключа)."""

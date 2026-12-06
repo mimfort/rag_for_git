@@ -137,6 +137,44 @@ class TaskStore:
             ).fetchone()
         return row[0] if row else None
 
+    def unique_pr_task_identity(self, code: str):
+        """One globally unambiguous owner for an explicit, unscoped review key."""
+        from reviewer.tasks.pr_evidence import TaskIdentity
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT coalesce(project, ''), key, aliases, title FROM tasks WHERE EXISTS ("
+                "SELECT 1 FROM unnest(array_prepend(key, aliases)) AS name(code) "
+                "WHERE upper(code) = upper(%s)) LIMIT 2", (code,),
+            ).fetchall()
+        if len(rows) == 1:
+            project, key, aliases, title = rows[0]
+            return project, TaskIdentity(key, tuple(aliases or ()), title or "")
+        return None
+
+    def foreign_canonical_keys(self, project: str, keys: list[str]) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key FROM tasks WHERE key = ANY(%s) AND project IS DISTINCT FROM %s",
+                (keys, project),
+            ).fetchall()
+        return {key for key, in rows}
+
+    def pr_task_identities(self, project: str, codes: set[str]):
+        """All canonical owners of the requested codes in one scoped lookup."""
+        from reviewer.tasks.pr_evidence import TaskIdentity
+
+        if not codes:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key, aliases, title FROM tasks WHERE coalesce(project, '') = %s AND EXISTS ("
+                "SELECT 1 FROM unnest(array_prepend(key, aliases)) AS name(code) "
+                "WHERE upper(code) = ANY(%s::text[]))",
+                (project, sorted({code.upper() for code in codes})),
+            ).fetchall()
+        return [TaskIdentity(key, tuple(aliases or ()), title or "") for key, aliases, title in rows]
+
     def get_task(self, key: str, project: str | None = None) -> TaskRow | None:
         """Задача по ключу/алиасу; при project — только из этого проекта (PRI-170).
 

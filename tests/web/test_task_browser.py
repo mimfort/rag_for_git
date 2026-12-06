@@ -313,6 +313,12 @@ def test_brief_names_respect_canonical_ownership_and_project(checkout, tmp_path)
         })
         assert source.json()["lines"][1] == "old source"
         assert get("PRI-94", repo=other_repo).status_code == 404
+        assert client.get("/api/task-reviews", params={
+            "key": "PRI-94", "project": "PRI", "repo": other_repo,
+        }).status_code == 404
+        assert client.get("/api/task-reviews", params={
+            "key": "PRI-77", "project": "PRI", "repo": _REPO,
+        }).status_code == 404
         assert get("PRI-77").status_code == 404
         legacy_search = client.get("/api/tasks", params={"q": "ID-66"}).json()
         assert legacy_search["tasks"][0]["has_brief"] is None

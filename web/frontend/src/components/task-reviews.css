@@ -23,3 +23,26 @@
 .tr-finding dl { display: grid; grid-template-columns: minmax(7rem, 28%) 1fr; gap: .45rem .8rem; font-size: .86rem; }
 .tr-finding dt { color: #5a646e; }
 .tr-finding dd { margin: 0; min-width: 0; }
+
+.task-reviews { color: var(--work-ink); }
+.task-reviews:focus { outline: none; }
+.task-reviews:focus-visible { outline: 2px solid #548d76; outline-offset: 3px; }
+.tr-header { flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
+.tr-header h2 { display: flex; gap: 7px; align-items: center; margin: 0; }
+.tr-header h2 svg { flex: none; color: var(--work-teal); }
+.tr-views {
+  display: inline-flex; gap: 2px; margin-left: auto; padding: 3px;
+  border: 1px solid #d5dfd9; border-radius: 8px; background: #f1f5f2;
+}
+.tr-views button {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 8px; border: 1px solid transparent; background: transparent;
+  color: #53665e; border-radius: 5px; font-size: 12px; line-height: 1.35;
+}
+.tr-views [aria-pressed=true] { border-color: #cddbd1; background: white; color: #275b48; box-shadow: 0 1px 3px #26403212; }
+.task-reviews .tr-graph-notice { margin-bottom: 12px; padding: 9px 12px; border-left: 3px solid #c9a264; background: #fcf6eb; color: #6b542f; }
+.tr-pr-title { font-size: 14px; }
+.tr-related { margin-top: 20px; }
+.tr-repo-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; font-size: 13px; }
+.tr-repo-picker select { max-width: 100%; padding: 5px; border: 1px solid var(--work-line); border-radius: 5px; background: white; }
+@media (max-width: 480px) { .tr-header { gap: 8px 6px; } .tr-views { margin-left: 0; } }

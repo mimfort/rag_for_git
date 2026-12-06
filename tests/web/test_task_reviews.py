@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from reviewer.config.settings import Settings
 from reviewer.graph.store import GraphStore
-from reviewer.web import task_reviews
+from reviewer.web import task_browser, task_reviews
 from reviewer.web.history import ReviewHistory
 
 
@@ -34,18 +34,18 @@ def test_graph_failure_keeps_evidenced_pr_with_no_runs(monkeypatch):
     conn.execute.return_value.fetchall.side_effect = [
         [("T-1",)], [("owner/name", 42)], [],
     ]
-    monkeypatch.setattr(task_reviews, "read_task", lambda *_: {
+    task = {
         "key": "T-1", "aliases": [], "description": "Сделано в https://github.com/Owner/Name/pull/42",
-    })
+    }
     graph = MagicMock()
     graph.driver.execute_query.side_effect = RuntimeError("offline")
 
-    result = task_reviews._list_reviews(history, graph, "T-1", "T")
+    result = task_reviews.list_task_reviews(history, graph, task, "T")
 
     assert result == {
         "project": "T", "key": "T-1", "graph_available": False,
         "prs": [{"repo": "owner/name", "number": 42, "url": "https://github.com/Owner/Name/pull/42",
-                 "sources": ["description", "brief_quality"], "runs": []}],
+                 "title": None, "related_tasks": [], "sources": ["description", "brief_quality"], "runs": []}],
     }
 
 
@@ -53,26 +53,26 @@ def test_task_with_no_link_does_not_read_unrelated_runs(monkeypatch):
     history = MagicMock()
     conn = history.connection.return_value.__enter__.return_value
     conn.execute.return_value.fetchall.side_effect = [[("A-1",)], []]
-    monkeypatch.setattr(task_reviews, "read_task", lambda *_: {
+    task = {
         "key": "A-1", "description": "Обновить #12 для проекта",
-    })
+    }
     graph = MagicMock()
     graph.driver.execute_query.return_value = ([], None, None)
-    result = task_reviews._list_reviews(history, graph, "A-1", "A")
+    result = task_reviews.list_task_reviews(history, graph, task, "A")
     assert result["prs"] == [] and result["graph_available"]
     assert conn.execute.call_count == 2
 
 
 def test_missing_project_and_unknown_task_in_api(monkeypatch):
     app = FastAPI()
-    app.include_router(task_reviews.make_task_reviews_router(MagicMock(), Settings()))
+    app.include_router(task_browser.make_task_router(MagicMock(), Settings()))
     client = TestClient(app)
 
     def missing(history, key, project):
         assert key == "A-1" and project == "B"
         raise HTTPException(404, "Задача не найдена в указанном проекте.")
 
-    monkeypatch.setattr(task_reviews, "read_task", missing)
+    monkeypatch.setattr(task_browser, "read_task", missing)
     assert client.get("/api/task-reviews", params={"key": "A-1"}).status_code == 422
     assert client.get("/api/task-reviews", params={"key": "A-1", "project": "B"}).status_code == 404
 
@@ -108,7 +108,7 @@ def test_alias_graph_measurements_and_repeated_runs(infrastructure_test_settings
                 );
                 CREATE TEMP TABLE brief_quality (task_key text, repo text, pr_number int);
                 CREATE TEMP TABLE review_runs (
-                    id int PRIMARY KEY, repo text, pr_number int, created_at date, status text
+                    id int PRIMARY KEY, repo text, pr_number int, created_at date, status text, dry_run boolean DEFAULT true
                 );
                 CREATE TEMP TABLE review_findings (id int, run_id int)
             """)
@@ -140,16 +140,42 @@ def test_alias_graph_measurements_and_repeated_runs(infrastructure_test_settings
                   {"key": shared, "project": None, "repo": "wrong/alias"}], tag=tag,
         )
 
-        response = task_reviews._list_reviews(history, graph, alias, "A")
+        graph.driver.execute_query(
+            "MATCH (p:PR {test:$tag, repo:'owner/graph'}) SET p.title='Verified change' "
+            "CREATE (s:Task {key:$sibling, project:'A', test:$tag})-[:IMPLEMENTED_BY]->(p)",
+            tag=tag, sibling=tag + "-sibling",
+        )
+        with history.connection() as conn:
+            conn.execute("INSERT INTO tasks (key, aliases, title, project) VALUES (%s, %s, %s, 'A')",
+                         (tag + "-sibling", ["A-204"], "Другой участник PR"))
+        response = task_reviews.list_task_reviews(history, graph, task_browser.read_task(history, alias, "A"), "A")
         assert response["graph_available"] and response["key"] == tag
         prs = {(p["repo"], p["number"]): p for p in response["prs"]}
         assert set(prs) == {("owner/first", 3), ("owner/second", 3), ("owner/graph", 10)}
         assert [(r["id"], r["findings_count"]) for r in prs["owner/first", 3]["runs"]] == [(2, 0), (1, 2)]
         assert [r["id"] for r in prs["owner/second", 3]["runs"]] == [3]
         assert prs["owner/graph", 10]["runs"] == []
+        assert prs["owner/graph", 10]["title"] == "Verified change"
+        assert prs["owner/graph", 10]["related_tasks"] == [{
+            "key": tag + "-sibling", "project": "A", "label": "A-204", "title": "Другой участник PR",
+        }]
+        assert prs["owner/first", 3]["related_tasks"] == []
+        assert prs["owner/first", 3]["runs"][0]["dry_run"] is True
         assert prs["owner/second", 3]["url"] is None
+        graph.driver.execute_query(
+            "CREATE (s:Task {key:$id, codes:[$code], project:'A', test:$tag}) "
+            "WITH s UNWIND ['owner/archive', 'other/archive'] AS repo "
+            "CREATE (s)-[:IMPLEMENTED_BY]->(:PR {repo:repo, number:10, test:$tag})",
+            id=tag + "-archived", code=tag + "-external", tag=tag,
+        )
+        archived = task_reviews.list_task_reviews(history, graph, {"key": tag + "-external"}, "A",
+                                                  {"owner/archive"})
+        assert archived["graph_available"]
+        assert [(p["repo"], p["number"]) for p in archived["prs"]] == [("owner/archive", 10)]
+        assert task_reviews.list_task_reviews(history, graph, {"key": tag + "-external"}, "B",
+                                              {"owner/archive"})["prs"] == []
         with pytest.raises(HTTPException) as missing:
-            task_reviews._list_reviews(history, graph, alias, "B")
+            task_browser.read_task(history, alias, "B")
         assert missing.value.status_code == 404
     finally:
         try:

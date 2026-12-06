@@ -1021,7 +1021,14 @@ A direct link such as `/tasks/PRI-236?project=PRI` opens the task in its project
 
 Select a repository and search by task key, alias or title. The brief filter shows entries with a saved Markdown file. The panel searches mounted worktrees and local Git history, including briefs removed from the current revision. A brief that has no indexed board card can still be opened by the project key in its filename.
 
-Select a citation to inspect code at the recorded revision. For older briefs, the panel can display a separately labelled snapshot from the commit that saved the same brief. Open the PR and review tab to follow a linked PR through its runs to the outcome of an individual finding and its recorded reason.
+Select a citation to inspect code at the recorded revision. For older briefs, the panel can display a separately labelled snapshot from the commit that saved the same brief. The PR and review tab maps the task to its pull requests, other tasks on the same board linked to each PR, and recorded review runs. Select a neighboring task to open its card, or a run to inspect its findings and recorded decisions. Dry runs are labelled as unpublished.
+
+To restore historical task links, export the repository’s pull request metadata and preview the matches locally. Add `--apply` to the second command to save the confirmed links in Neo4j and fill in missing titles on matching historical PRs. The importer resolves each task to its unique key in the selected project and reports ambiguous or missing codes. An optional `--board yougile` reads missing identities from the configured board without requesting embeddings.
+
+```bash
+gh pr list --repo OWNER/REPO --state all --limit 500 --json number,url,title,body,headRefName,headRefOid > prs.json
+reviewer backfill-task-prs --repo OWNER/REPO --project PROJECT --metadata prs.json
+```
 
 Statistics and brief quality open on the entire history. Use `reviewer measure-briefs <clone-path>` to calculate quality from saved briefs and merge commits. The quality view reports measured tasks and explains why some comparisons could not be scored.
 

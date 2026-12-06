@@ -55,6 +55,14 @@ export default function TaskPage() {
   const apiPath = '/api/tasks/' + encodeURIComponent(key)
   const { data, error, retry } = useResource<TaskDetail>(apiPath + '?' + apiParams)
   const keyAndProject = key + '/' + project
+  const heading = useRef<HTMLHeadingElement>(null)
+  const previousTask = useRef(keyAndProject)
+  useLayoutEffect(() => {
+    if (data && previousTask.current !== keyAndProject) {
+      previousTask.current = keyAndProject
+      heading.current?.focus()
+    }
+  }, [keyAndProject, data])
   const citationButtons = useRef(new Map<number, HTMLButtonElement>())
   const restoreCitation = useRef<number | null>(null)
   useLayoutEffect(() => {
@@ -73,6 +81,9 @@ export default function TaskPage() {
       next.delete('cite'); next.delete('v')
     } else if (name === 'cite' && data?.brief.version && data.repo) {
       next.set('v', data.brief.version); next.set('repo', data.repo)
+    }
+    if (name === 'repo') {
+      for (const field of ['reviewRepo', 'reviewPr', 'reviewRun', 'reviewFinding']) next.delete(field)
     }
     setParams(next, { preventScrollReset: true })
   }
@@ -102,13 +113,18 @@ export default function TaskPage() {
   return <div key={keyAndProject} className="task-detail">
     <div className="detail-meta"><span className="key-chip">{displayKey(task)}</span><StatusTag value={task.status}/>{task.origin === 'brief' && <span className="brief-origin">Из сохранённого брифа</span>}
       {board && <a className="board-link" href={board} target="_blank" rel="noreferrer">На доске <ArrowUpRight size={14}/></a>}</div>
-    <h1>{task.title}</h1>
+    <h1 ref={heading} tabIndex={-1}>{task.title}</h1>
     <nav className="task-tabs" aria-label="Разделы задачи">{tabs.map(({id,label,Icon}) =>
       <button key={id} type="button" className={tab === id ? 'chosen' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => setValue('tab',id)}><Icon size={16}/>{label}</button>)}</nav>
-    {tab === 'review' ? (task.origin === 'brief' ? <section className="task-paper">
-      <Message title="Связи задачи с PR недоступны" text="Для этой записи доступен только сохранённый бриф. Связи с ревью появятся после индексации карточки доски."/>
-      {data.repo && <Link className="inline-action" to={'/runs?' + new URLSearchParams({ repo: data.repo })}>Прогоны репозитория <ArrowUpRight size={14}/></Link>}
-    </section> : <TaskReviews project={project} taskKey={key}/>) :
+    {tab === 'review' ? <>
+      {task.origin === 'brief' && data.repos.length > 1 && <label className="tr-repo-picker">Репозиторий брифа
+        <select value={data.repo ?? ''} onChange={event => setValue('repo', event.target.value || null)}>
+          <option value="">Выберите репозиторий</option>{data.repos.map(r => <option key={r}>{r}</option>)}
+        </select>
+      </label>}
+      <TaskReviews project={project} taskKey={key} taskLabel={displayKey(task)} taskTitle={task.title}
+        taskRepo={repo ?? (task.origin === 'brief' ? data.repo : null)}/>
+    </> :
       tab === 'task' ? <section className="task-paper"><h2>Постановка задачи</h2>{task.description ? <DocumentText>{task.description}</DocumentText> : <Message title={task.origin === 'brief' ? 'Карточки нет в локальном индексе доски' : 'Описание отсутствует'} text={task.origin === 'brief' ? 'Сохранённый файл доступен на вкладке «Бриф и код».' : undefined}/>}</section> :
       <div className={'brief-layout' + (selected ? ' split' : '')}>
         <section className="task-paper">
